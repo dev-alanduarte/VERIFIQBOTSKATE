@@ -1,0 +1,431 @@
+// Geração automática do documento (CNH ou RG) a partir do CPF + foto — porta
+// server-side (node-canvas) de `public/cnh-generator.js`, que por sua vez é porta
+// fiel de GERADORCNH/src/cnhgenerator.jsx. Mesmas posições/moldes/fontes/proporção
+// de corte já calibradas visualmente lá. Ajustar algo em qualquer um dos três
+// exige repetir nos outros dois — não tem import cruzado de propósito (o do
+// navegador roda em <canvas> do DOM, este roda em node-canvas, sem DOM).
+import { createCanvas, loadImage, registerFont } from 'canvas';
+import path from 'node:path';
+
+const PUBLIC_DIR = path.join(process.cwd(), 'public');
+
+// ===================== Fontes =====================
+// Uma chamada registerFont() por combinação (arquivo, weight, style) — precisa
+// bater com o que `ctx.font` pede mais abaixo. Ao contrário do navegador (que
+// carrega @font-face sob demanda), aqui é registro único no boot do processo.
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/courier-new-os-bold.ttf'), {
+  family: 'Courier New OS', weight: '700',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/arial-mt-pro.otf'), {
+  family: 'Arial MT Pro', weight: '400',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/bimbo-trial.ttf'), {
+  family: 'Bimbo Trial', weight: '400',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-regular.ttf'), {
+  family: 'Tahoma RG', weight: '400',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-bold.ttf'), {
+  family: 'Tahoma RG', weight: '700',
+});
+
+// ===================== CNH =====================
+const CANVAS_W = 700;
+const CANVAS_H = 980;
+const RENDER_SCALE = 2;
+
+// O molde de CNH tem uma margem em branco entre "1ª HABILITAÇÃO" e
+// "OBSERVAÇÕES" cujo meio cai perto de 51,94% da altura total (não 50%).
+const SPLIT_RATIO = 0.5194;
+
+// Todos os moldes em public/cnhmoldes/ foram normalizados pra "<UF>.jpg" na
+// mesma resolução (1400x1960px) — mesmas coordenadas valem pra todos. SP fica
+// de fora do pool de propósito (o molde não ficou bom o suficiente).
+const MOLDES_LIST = [
+  'AC', 'AL', 'AP', 'BA', 'CE', 'DF', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB',
+  'PE', 'PI', 'PR', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE',
+];
+const MOLDES_DISPONIVEIS = new Set(MOLDES_LIST);
+
+function resolveMoldeArquivo(uf) {
+  const sigla = String(uf || '').toUpperCase();
+  if (MOLDES_DISPONIVEIS.has(sigla)) return sigla;
+  return MOLDES_LIST[Math.floor(Math.random() * MOLDES_LIST.length)];
+}
+
+const getMoldePath = (arquivo) => path.join(PUBLIC_DIR, 'cnhmoldes', `${arquivo}.jpg`);
+
+const TEXT_POSITIONS = {
+  nome: { x: 131, y: 144 },
+  docIdentidade: { x: 358, y: 190 },
+  orgaoEmissor: { x: 529, y: 190 },
+  cpf: { x: 356, y: 238 },
+  dataNascimento: { x: 537, y: 238 },
+  filiacao: { x: 355, y: 292 },
+  registro: { x: 174, y: 465 },
+  validade: { x: 364, y: 465 },
+  habilitacao: { x: 520, y: 463 },
+  numeroEspelho: { x: 53, y: 775 },
+  numeroEspelhosegundo: { x: 63, y: 297 },
+  local: { x: 213, y: 812 },
+  dataEmissao: { x: 518, y: 810 },
+  assinaturaEmissor: { x: 216, y: 734 },
+};
+
+const IMAGE_POSITION = { x: 10, y: 2, scale: 1, rotate: 0 };
+const PHOTO_BOX = { left: 125, top: 175, width: 200, height: 240 };
+
+// ===================== RG (Carteira de Identidade) =====================
+const RG_CANVAS_W = 487;
+const RG_CANVAS_H = 672;
+const RG_SPLIT_RATIO = 0.494;
+
+const RG_MOLDES_LIST = [
+  'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT',
+  'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE',
+  'SP', 'TO',
+];
+const RG_MOLDES_DISPONIVEIS = new Set(RG_MOLDES_LIST);
+
+function resolveRgMoldeArquivo(uf) {
+  const sigla = String(uf || '').toUpperCase();
+  if (RG_MOLDES_DISPONIVEIS.has(sigla)) return sigla;
+  return RG_MOLDES_LIST[Math.floor(Math.random() * RG_MOLDES_LIST.length)];
+}
+
+const getRgMoldePath = (arquivo) => path.join(PUBLIC_DIR, 'rgmoldes', `${arquivo}.jpg`);
+
+const RG_TEXT_POSITIONS = {
+  nome: { x: 197, y: 131 },
+  filiacao: { x: 199, y: 164 },
+  dataNascimento: { x: 198, y: 212 },
+  naturalidade: { x: 318, y: 212 },
+  assinaturaIdentificado: { x: 204, y: 273 },
+  cpf: { x: 66, y: 374 },
+  registroGeral: { x: 48, y: 405 },
+  local: { x: 151, y: 408 },
+  dataExpedicao: { x: 242, y: 405 },
+  registroCivil: { x: 46, y: 431 },
+};
+
+const RG_IMAGE_POSITION = { x: 1, y: 1, scale: 1, rotate: 0 };
+const RG_PHOTO_BOX = { left: 58, top: 134, width: 128, height: 170 };
+
+const RG_COMPACT_FIELDS = new Set(['registroCivil']);
+const RG_WRAP_MAX_PX = { nome: 340, filiacao: 175 };
+const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9 };
+
+const FONT_STACKS = {
+  texto: '"Courier New OS"',
+  espelho: '"Arial MT Pro"',
+  assinatura: '"Bimbo Trial"',
+  rgTexto: '"Tahoma RG"',
+};
+
+const ORGAOS_EMISSORES = ['SSP', 'DETRAN'];
+
+const MAX_NOME_LENGTH = 33;
+const truncateNome = (nome) => {
+  const value = String(nome || '').trim();
+  if (value.length <= MAX_NOME_LENGTH) return value;
+  const sliced = value.slice(0, MAX_NOME_LENGTH);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return (lastSpace > 0 ? sliced.slice(0, lastSpace) : sliced).trimEnd();
+};
+
+function generateRandomRG() {
+  const num = Math.floor(Math.random() * 10000000).toString().padStart(7, '0');
+  const digito = Math.floor(Math.random() * 9);
+  return `${num}${digito}`;
+}
+
+function generateRandomDate(startYear, endYear) {
+  const year = Math.floor(Math.random() * (endYear - startYear + 1)) + startYear;
+  const month = String(Math.floor(Math.random() * 12) + 1).padStart(2, '0');
+  const day = String(Math.floor(Math.random() * 28) + 1).padStart(2, '0');
+  return `${day}/${month}/${year}`;
+}
+
+function generateRandomEspelho() {
+  return Math.floor(Math.random() * 10000000000).toString().padStart(10, '0');
+}
+
+function getRandomOrgao() {
+  return ORGAOS_EMISSORES[Math.floor(Math.random() * ORGAOS_EMISSORES.length)];
+}
+
+function formatCpf(value) {
+  const digits = (value || '').replace(/\D/g, '').slice(0, 11);
+  return digits
+    .replace(/(\d{3})(\d)/, '$1.$2')
+    .replace(/(\d{3})(\d)/, '$1.$2')
+    .replace(/(\d{3})(\d{1,2})$/, '$1-$2');
+}
+
+function generateRandomRegistroCivil(anoReferencia) {
+  const cartorio = String(Math.floor(Math.random() * 900000) + 100000);
+  const acervo = '01';
+  const servico = '55';
+  const ano = anoReferencia || String(1970 + Math.floor(Math.random() * 40));
+  const tipoLivro = '1';
+  const livro = String(Math.floor(Math.random() * 99999) + 1).padStart(5, '0');
+  const folha = String(Math.floor(Math.random() * 999) + 1).padStart(3, '0');
+  const termo = String(Math.floor(Math.random() * 9999999) + 1).padStart(7, '0');
+  const dv = String(Math.floor(Math.random() * 100)).padStart(2, '0');
+  return `Matrícula ${cartorio}.${acervo}.${servico}.${ano}.${tipoLivro}.${livro}.${folha}.${termo}.${dv}`;
+}
+
+// Monta os dados do documento a partir da resposta crua da NomadPay (mesma forma
+// de `apiData` usada em /api/cpf). Decide CNH x RG: sem registro de CNH vira RG.
+export function buildDocumentData(cpfInput, apiData) {
+  const p = apiData?.data?.pessoa;
+  const d = p?.dados || {};
+  const cnh = p?.cnh?.[0] || {};
+  const nome = truncateNome(d.NOME || 'NOME NÃO ENCONTRADO');
+  const endereco = p?.enderecos?.[0];
+  const uf = endereco?.UF || 'DF';
+  const local = endereco ? `${endereco.CIDADE} - ${uf}` : 'BRASÍLIA - DF';
+
+  const temCnh = Boolean(cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO');
+
+  if (!temCnh) {
+    const anoNascimento = d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC.split('/')[2] : null;
+    return {
+      documentType: 'rg',
+      moldeArquivo: resolveRgMoldeArquivo(uf),
+      formData: {
+        nome,
+        filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
+        dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
+        naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
+        cpf: formatCpf(d.CPF || cpfInput),
+        registroGeral: d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG(),
+        local: uf,
+        dataExpedicao: generateRandomDate(2017, 2022),
+        registroCivil: generateRandomRegistroCivil(anoNascimento),
+        assinaturaIdentificado: nome,
+      },
+    };
+  }
+
+  const rg = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
+  const emissor = `${getRandomOrgao()}/${uf}`;
+  const ufCnh = cnh.SIGLA_UF || uf;
+  const emissao =
+    cnh.DATA_EMISSAO && cnh.DATA_EMISSAO !== 'SEM RESULTADO' ? cnh.DATA_EMISSAO : generateRandomDate(2021, 2025);
+  const habilitacao = generateRandomDate(2011, 2016);
+  const espelho = generateRandomEspelho();
+
+  return {
+    documentType: 'cnh',
+    moldeArquivo: resolveMoldeArquivo(ufCnh),
+    formData: {
+      nome,
+      docIdentidade: rg,
+      orgaoEmissor: emissor,
+      cpf: formatCpf(d.CPF || cpfInput),
+      dataNascimento: d.NASC || '01/01/1990',
+      filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
+      registro: cnh.NUMERO_CNH || '0000000000',
+      validade: '01/01/2030',
+      habilitacao,
+      numeroEspelho: espelho,
+      numeroEspelhosegundo: espelho,
+      local,
+      dataEmissao: emissao,
+      assinaturaEmissor: nome,
+    },
+  };
+}
+
+function wrapText(ctx, text, maxWidth) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  words.forEach((word) => {
+    const test = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = test;
+    }
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+
+// Desenha a foto (replica position: absolute + transform: translate/scale/rotate
+// + object-fit: cover) numa caixa/posição/transform dados. `photo` já é uma
+// Image (node-canvas) carregada — quem chama decide de onde veio (buffer/arquivo).
+function drawPhoto(ctx, photo, box, imgPos) {
+  const centerX = box.left + box.width / 2;
+  const centerY = box.top + box.height / 2;
+
+  ctx.save();
+  ctx.translate(centerX, centerY);
+  ctx.translate(imgPos.x, imgPos.y);
+  ctx.scale(imgPos.scale, imgPos.scale);
+  ctx.rotate((imgPos.rotate * Math.PI) / 180);
+
+  ctx.beginPath();
+  ctx.rect(-box.width / 2, -box.height / 2, box.width, box.height);
+  ctx.clip();
+
+  const boxRatio = box.width / box.height;
+  const imgRatio = photo.width / photo.height;
+  let drawW, drawH;
+  if (imgRatio > boxRatio) {
+    drawH = box.height;
+    drawW = drawH * imgRatio;
+  } else {
+    drawW = box.width;
+    drawH = drawW / imgRatio;
+  }
+  ctx.drawImage(photo, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+}
+
+async function renderDocumentoCanvas(formData, moldeArquivo, photo) {
+  const canvas = createCanvas(CANVAS_W * RENDER_SCALE, CANVAS_H * RENDER_SCALE);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(RENDER_SCALE, RENDER_SCALE);
+
+  const bg = await loadImage(getMoldePath(moldeArquivo));
+  ctx.drawImage(bg, 0, 0, CANVAS_W, CANVAS_H);
+
+  if (photo) drawPhoto(ctx, photo, PHOTO_BOX, IMAGE_POSITION);
+
+  Object.keys(TEXT_POSITIONS).forEach((field) => {
+    const pos = TEXT_POSITIONS[field];
+    const value = String(formData[field] ?? '');
+    if (!pos || !value) return;
+
+    const isVertical = field === 'numeroEspelho' || field === 'numeroEspelhosegundo';
+    const isRed = field === 'registro' || field === 'validade';
+    const isSignature = field === 'assinaturaEmissor';
+    const isWrapping = field === 'filiacao';
+
+    const fontSize = isVertical ? 26 : 19;
+    const fontWeight = isVertical || isSignature ? 400 : 700;
+    const fontStyle = isVertical ? 'italic' : 'normal';
+    const fontFamily = isVertical ? FONT_STACKS.espelho : isSignature ? FONT_STACKS.assinatura : FONT_STACKS.texto;
+
+    ctx.fillStyle = isRed ? '#dc2626' : '#000000';
+    ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
+    ctx.textAlign = 'left';
+
+    if (isVertical) {
+      const columnHeight = ctx.measureText(value).width;
+      ctx.save();
+      ctx.textBaseline = 'top';
+      ctx.translate(pos.x, pos.y + columnHeight);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(value, 0, 0);
+      ctx.restore();
+    } else if (isWrapping) {
+      ctx.textBaseline = 'top';
+      const maxWidthPx = ctx.measureText('0').width * 20;
+      const lineHeight = fontSize * 1.25;
+      wrapText(ctx, value, maxWidthPx).forEach((line, i) => {
+        ctx.fillText(line, pos.x, pos.y + i * lineHeight);
+      });
+    } else if (isSignature) {
+      const metrics = ctx.measureText(value);
+      const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.7;
+      const leading = fontSize * 0.12;
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(value, pos.x, pos.y + ascent + leading);
+    } else {
+      ctx.textBaseline = 'top';
+      ctx.fillText(value, pos.x, pos.y);
+    }
+  });
+
+  return canvas;
+}
+
+async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
+  const canvas = createCanvas(RG_CANVAS_W * RENDER_SCALE, RG_CANVAS_H * RENDER_SCALE);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(RENDER_SCALE, RENDER_SCALE);
+
+  const bg = await loadImage(getRgMoldePath(moldeArquivo));
+  ctx.drawImage(bg, 0, 0, RG_CANVAS_W, RG_CANVAS_H);
+
+  if (photo) drawPhoto(ctx, photo, RG_PHOTO_BOX, RG_IMAGE_POSITION);
+
+  Object.keys(RG_TEXT_POSITIONS).forEach((field) => {
+    const pos = RG_TEXT_POSITIONS[field];
+    const value = String(formData[field] ?? '');
+    if (!pos || !value) return;
+
+    const isSignature = field === 'assinaturaIdentificado';
+    const isWrapping = field === 'filiacao' || field === 'nome';
+
+    const fontSize = RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
+    const fontWeight = isSignature ? 400 : 700;
+    const fontFamily = isSignature ? FONT_STACKS.assinatura : FONT_STACKS.rgTexto;
+
+    ctx.fillStyle = '#000000';
+    ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+    ctx.textAlign = 'left';
+
+    if (isWrapping) {
+      ctx.textBaseline = 'top';
+      const maxWidthPx = RG_WRAP_MAX_PX[field] ?? 250;
+      const lineHeight = fontSize * 1.2;
+      wrapText(ctx, value, maxWidthPx).forEach((line, i) => {
+        ctx.fillText(line, pos.x, pos.y + i * lineHeight);
+      });
+    } else if (isSignature) {
+      const metrics = ctx.measureText(value);
+      const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.7;
+      const leading = fontSize * 0.12;
+      ctx.font = `${fontWeight} ${fontSize + 5}px ${fontFamily}`;
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(value, pos.x, pos.y + ascent + leading);
+    } else {
+      ctx.textBaseline = 'top';
+      ctx.fillText(value, pos.x, pos.y);
+    }
+  });
+
+  return canvas;
+}
+
+function cropCanvasHalf(sourceCanvas, half, splitRatio = 0.5) {
+  const splitY = Math.round(sourceCanvas.height * splitRatio);
+  const topHeight = splitY;
+  const bottomHeight = sourceCanvas.height - splitY;
+  const height = half === 'bottom' ? bottomHeight : topHeight;
+
+  const halfCanvas = createCanvas(sourceCanvas.width, height);
+  const ctx = halfCanvas.getContext('2d');
+  const sy = half === 'bottom' ? splitY : 0;
+  ctx.drawImage(sourceCanvas, 0, sy, sourceCanvas.width, height, 0, 0, sourceCanvas.width, height);
+  return halfCanvas;
+}
+
+// Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto
+// enviada (Buffer), corta na proporção certa pra cada tipo e retorna
+// { frenteBuffer, versoBuffer, formData, documentType } prontos pra Didit.
+export async function generateDocumentoImages(cpfInput, apiData, photoBuffer) {
+  const { documentType, moldeArquivo, formData } = buildDocumentData(cpfInput, apiData);
+
+  const photo = photoBuffer ? await loadImage(photoBuffer) : null;
+
+  const isRg = documentType === 'rg';
+  const fullCanvas = isRg
+    ? await renderRgDocumentoCanvas(formData, moldeArquivo, photo)
+    : await renderDocumentoCanvas(formData, moldeArquivo, photo);
+  const splitRatio = isRg ? RG_SPLIT_RATIO : SPLIT_RATIO;
+
+  const frenteCanvas = cropCanvasHalf(fullCanvas, 'top', splitRatio);
+  const versoCanvas = cropCanvasHalf(fullCanvas, 'bottom', splitRatio);
+
+  const frenteBuffer = frenteCanvas.toBuffer('image/png');
+  const versoBuffer = versoCanvas.toBuffer('image/png');
+
+  return { frenteBuffer, versoBuffer, formData, documentType };
+}

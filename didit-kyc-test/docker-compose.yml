@@ -1,0 +1,34 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: didit
+      POSTGRES_PASSWORD: didit
+      POSTGRES_DB: didit_kyc
+    ports:
+      # 5433 no host (não 5432) — já existe outro Postgres local/Docker usando 5432.
+      # A app fala com o "db" pela rede interna do compose na porta 5432 normalmente.
+      - "5433:5432"
+    volumes:
+      - didit_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U didit -d didit_kyc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://didit:didit@db:5432/didit_kyc
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  didit_pg_data:

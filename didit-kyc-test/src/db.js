@@ -1,0 +1,287 @@
+import pg from 'pg';
+
+const { Pool } = pg;
+
+// DATABASE_URL vazia mantém o pool sem conectar até a primeira query — só falha
+// quando algo realmente tentar usar o banco, com um erro claro em vez de crashar
+// o processo inteiro no boot (útil pra rodar sem Postgres em dev pontual).
+export const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+});
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS processed_documents (
+  id SERIAL PRIMARY KEY,
+  cpf_digits TEXT,
+  document_number TEXT,
+  vendor_data TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  verified_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS processed_documents_cpf_idx
+  ON processed_documents (cpf_digits) WHERE cpf_digits IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS processed_documents_docnum_idx
+  ON processed_documents (document_number) WHERE document_number IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS ip_attempts (
+  cpf_digits TEXT PRIMARY KEY,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  last_attempt_at TIMESTAMPTZ
+);
+
+-- Histórico de consultas de CPF (auditoria) — uma linha por fornecedor consultado,
+-- não por request (uma chamada a /api/consulta grava duas linhas: nomadpay + legitimuz).
+CREATE TABLE IF NOT EXISTS cpf_consultas (
+  id SERIAL PRIMARY KEY,
+  cpf_digits TEXT NOT NULL,
+  source TEXT NOT NULL,
+  found BOOLEAN NOT NULL,
+  raw_response JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS cpf_consultas_cpf_idx ON cpf_consultas (cpf_digits);
+
+-- Resultado bruto de cada etapa da Didit (ip/document/selfie) por CPF — permite
+-- montar, ao final do fluxo, um JSON único com tudo (ver getFullBundle()), sem
+-- precisar repetir chamadas pagas aos fornecedores nem carregar estado em memória
+-- entre requisições.
+CREATE TABLE IF NOT EXISTS verification_steps (
+  id SERIAL PRIMARY KEY,
+  cpf_digits TEXT NOT NULL,
+  vendor_data TEXT,
+  step TEXT NOT NULL,
+  status TEXT,
+  raw_response JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS verification_steps_cpf_idx ON verification_steps (cpf_digits, step, created_at DESC);
+
+-- Os arquivos em si (documento gerado frente/verso, retrato extraído pela Didit,
+-- selfie enviada) — hoje passam só pela memória e são descartados depois de mandar
+-- pra Didit. Guardados aqui pra "tudo que foi enviado" poder ser reobtido depois
+-- (GET /api/arquivos/:cpf/:kind), sem precisar o cliente re-enviar nada.
+CREATE TABLE IF NOT EXISTS verification_files (
+  id SERIAL PRIMARY KEY,
+  cpf_digits TEXT NOT NULL,
+  vendor_data TEXT,
+  kind TEXT NOT NULL,
+  mime_type TEXT,
+  file_data BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS verification_files_cpf_idx ON verification_files (cpf_digits, kind, created_at DESC);
+
+-- Credenciais dos consumidores da API (Bearer token por cliente). Só o hash SHA-256
+-- do token fica salvo — o valor em texto puro só existe uma vez, na hora da criação
+-- (scripts/create-token.js), igual ao padrão de API keys da Stripe/GitHub/etc.
+CREATE TABLE IF NOT EXISTS api_tokens (
+  id SERIAL PRIMARY KEY,
+  client_name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at TIMESTAMPTZ,
+  revoked_at TIMESTAMPTZ
+);
+`;
+
+export async function initSchema() {
+  await pool.query(SCHEMA);
+}
+
+export async function findProcessedDocument(cpfDigits, documentNumber) {
+  if (cpfDigits) {
+    const { rows } = await pool.query(
+      'SELECT * FROM processed_documents WHERE cpf_digits = $1',
+      [cpfDigits],
+    );
+    if (rows[0]) return rows[0];
+  }
+  if (documentNumber) {
+    const { rows } = await pool.query(
+      'SELECT * FROM processed_documents WHERE document_number = $1',
+      [documentNumber],
+    );
+    if (rows[0]) return rows[0];
+  }
+  return null;
+}
+
+export async function markDocumentProcessed(cpfDigits, documentNumber, vendorData, reason = 'approved') {
+  if (cpfDigits) {
+    await pool.query(
+      `INSERT INTO processed_documents (cpf_digits, document_number, vendor_data, reason)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (cpf_digits) WHERE cpf_digits IS NOT NULL DO UPDATE SET
+         document_number = EXCLUDED.document_number,
+         vendor_data = EXCLUDED.vendor_data,
+         reason = EXCLUDED.reason,
+         verified_at = now()`,
+      [cpfDigits, documentNumber, vendorData, reason],
+    );
+    return;
+  }
+  if (documentNumber) {
+    await pool.query(
+      `INSERT INTO processed_documents (cpf_digits, document_number, vendor_data, reason)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (document_number) WHERE document_number IS NOT NULL DO UPDATE SET
+         vendor_data = EXCLUDED.vendor_data,
+         reason = EXCLUDED.reason,
+         verified_at = now()`,
+      [cpfDigits, documentNumber, vendorData, reason],
+    );
+  }
+}
+
+// Retorna null se a tentativa foi registrada (pode seguir), ou a contagem atual se
+// o teto já tinha sido atingido antes desta chamada.
+export async function registerIpAttempt(cpfDigits, maxAttempts) {
+  const upsert = await pool.query(
+    `INSERT INTO ip_attempts (cpf_digits, attempt_count, last_attempt_at)
+     VALUES ($1, 1, now())
+     ON CONFLICT (cpf_digits) DO UPDATE SET
+       attempt_count = ip_attempts.attempt_count + 1,
+       last_attempt_at = now()
+       WHERE ip_attempts.attempt_count < $2
+     RETURNING attempt_count`,
+    [cpfDigits, maxAttempts],
+  );
+  if (upsert.rowCount > 0) return null;
+
+  const { rows } = await pool.query(
+    'SELECT attempt_count FROM ip_attempts WHERE cpf_digits = $1',
+    [cpfDigits],
+  );
+  return rows[0] || { attempt_count: maxAttempts };
+}
+
+export async function recordCpfConsulta(cpfDigits, source, found, rawResponse) {
+  await pool.query(
+    `INSERT INTO cpf_consultas (cpf_digits, source, found, raw_response) VALUES ($1, $2, $3, $4)`,
+    [cpfDigits, source, found, rawResponse ? JSON.stringify(rawResponse) : null],
+  );
+}
+
+async function getLatestCpfConsulta(cpfDigits, source) {
+  const { rows } = await pool.query(
+    `SELECT found, raw_response FROM cpf_consultas
+     WHERE cpf_digits = $1 AND source = $2
+     ORDER BY created_at DESC LIMIT 1`,
+    [cpfDigits, source],
+  );
+  if (!rows[0]) return null;
+  return { found: rows[0].found, data: rows[0].raw_response };
+}
+
+export async function recordVerificationStep(cpfDigits, vendorData, step, status, rawResponse) {
+  await pool.query(
+    `INSERT INTO verification_steps (cpf_digits, vendor_data, step, status, raw_response)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [cpfDigits, vendorData, step, status, rawResponse ? JSON.stringify(rawResponse) : null],
+  );
+}
+
+async function getLatestVerificationStep(cpfDigits, step) {
+  const { rows } = await pool.query(
+    `SELECT status, raw_response, created_at FROM verification_steps
+     WHERE cpf_digits = $1 AND step = $2
+     ORDER BY created_at DESC LIMIT 1`,
+    [cpfDigits, step],
+  );
+  return rows[0] || null;
+}
+
+export async function recordVerificationFile(cpfDigits, vendorData, kind, mimeType, buffer) {
+  await pool.query(
+    `INSERT INTO verification_files (cpf_digits, vendor_data, kind, mime_type, file_data)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [cpfDigits, vendorData, kind, mimeType, buffer],
+  );
+}
+
+export async function getLatestVerificationFile(cpfDigits, kind) {
+  const { rows } = await pool.query(
+    `SELECT mime_type, file_data FROM verification_files
+     WHERE cpf_digits = $1 AND kind = $2
+     ORDER BY created_at DESC LIMIT 1`,
+    [cpfDigits, kind],
+  );
+  return rows[0] || null;
+}
+
+// Um por "kind" (document_front, document_back, document_portrait, selfie) — o mais
+// recente de cada, sem carregar o conteúdo binário (só pra saber quais existem e
+// montar as URLs em getFullBundle).
+async function listLatestVerificationFileKinds(cpfDigits) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT ON (kind) kind FROM verification_files
+     WHERE cpf_digits = $1 ORDER BY kind, created_at DESC`,
+    [cpfDigits],
+  );
+  return rows.map((r) => r.kind);
+}
+
+// Junta tudo que já se sabe sobre um CPF: as duas consultas cadastrais (NomadPay +
+// Legitimuz), o resultado mais recente de cada etapa da Didit (ip/document/selfie)
+// e links pra reobter os arquivos enviados/gerados (documento, retrato, selfie).
+// Usado pelo /api/selfie no final do fluxo, e reaproveitável por qualquer endpoint
+// que precise do "resumo completo" sem pagar de novo por chamadas já feitas.
+export async function getFullBundle(cpfDigits) {
+  const [nomad, legitimuz, ip, document, selfie, fileKinds] = await Promise.all([
+    getLatestCpfConsulta(cpfDigits, 'nomadpay'),
+    getLatestCpfConsulta(cpfDigits, 'legitimuz'),
+    getLatestVerificationStep(cpfDigits, 'ip'),
+    getLatestVerificationStep(cpfDigits, 'document'),
+    getLatestVerificationStep(cpfDigits, 'selfie'),
+    listLatestVerificationFileKinds(cpfDigits),
+  ]);
+
+  const arquivos = {};
+  for (const kind of fileKinds) arquivos[kind] = `/api/arquivos/${cpfDigits}/${kind}`;
+
+  return {
+    cpf: cpfDigits,
+    consultaCompleta: { nomad, legitimuz },
+    ip,
+    document,
+    selfie,
+    arquivos,
+  };
+}
+
+export async function createApiToken(clientName, tokenHash) {
+  const { rows } = await pool.query(
+    `INSERT INTO api_tokens (client_name, token_hash) VALUES ($1, $2)
+     RETURNING id, client_name, created_at`,
+    [clientName, tokenHash],
+  );
+  return rows[0];
+}
+
+export async function findActiveApiToken(tokenHash) {
+  const { rows } = await pool.query(
+    `SELECT id, client_name FROM api_tokens WHERE token_hash = $1 AND revoked_at IS NULL`,
+    [tokenHash],
+  );
+  return rows[0] || null;
+}
+
+export function touchApiTokenLastUsed(id) {
+  return pool.query(`UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, [id]);
+}
+
+export async function revokeApiToken(id) {
+  const { rowCount } = await pool.query(
+    `UPDATE api_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`,
+    [id],
+  );
+  return rowCount > 0;
+}
+
+export async function listApiTokens() {
+  const { rows } = await pool.query(
+    `SELECT id, client_name, created_at, last_used_at, revoked_at
+     FROM api_tokens ORDER BY id`,
+  );
+  return rows;
+}

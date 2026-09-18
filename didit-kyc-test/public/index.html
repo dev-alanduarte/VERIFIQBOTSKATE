@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>KYC automático Didit</title>
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Verificação automática</h1>
+    <p class="intro">CPF + foto (gera o documento) → confere a prévia → envia IP e documento juntos para a Didit → selfie automática.</p>
+
+    <section id="document-step">
+      <div class="title"><span>1</span><h2>CPF e foto</h2></div>
+      <form id="document-form">
+        <label>CPF<input name="cpf" id="cpf" placeholder="000.000.000-00" maxlength="14" required></label>
+        <label>Foto (rosto)<input name="foto" id="foto" type="file" accept="image/*" capture="user" required></label>
+        <label>País declarado (ISO-3, opcional)<input id="country" maxlength="3" placeholder="BRA"></label>
+        <button>Gerar documento</button>
+      </form>
+      <div id="preview-wrap" style="display:none">
+        <p>Documento gerado:</p>
+        <div style="display:flex;gap:12px;flex-wrap:wrap">
+          <img id="preview-frente" alt="Frente do documento" style="max-width:260px;border-radius:8px;box-shadow:0 3px 14px #18315322">
+          <img id="preview-verso" alt="Verso do documento" style="max-width:260px;border-radius:8px;box-shadow:0 3px 14px #18315322">
+        </div>
+      </div>
+      <pre id="generate-result"></pre>
+    </section>
+
+    <section id="send-step" class="locked">
+      <div class="title"><span>2</span><h2>Enviar</h2></div>
+      <button id="send-button">Enviar IP e documento</button>
+      <pre id="ip-result"></pre>
+      <pre id="document-result"></pre>
+      <pre id="selfie-result"></pre>
+      <pre id="final-result"></pre>
+    </section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
