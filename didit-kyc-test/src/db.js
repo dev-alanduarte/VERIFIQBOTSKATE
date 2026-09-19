@@ -29,6 +29,29 @@ CREATE TABLE IF NOT EXISTS ip_attempts (
   last_attempt_at TIMESTAMPTZ
 );
 
+-- Histórico de envios/checagens de código de e-mail — tanto do form custom
+-- (POST /v3/email/send|check, sabe o CPF desde o início) quanto da sessão
+-- hospedada da página de demo (roda ANTES de "CPF e foto", cpf_digits fica nulo
+-- nesse caso). verified_at só é preenchido quando dá "Approved"; é essa coluna
+-- que findVerifiedEmail consulta pelo EMAIL (não pelo CPF, que pode não existir
+-- ainda) pra liberar /api/ip e /api/verificacao.
+CREATE TABLE IF NOT EXISTS email_verifications (
+  id SERIAL PRIMARY KEY,
+  cpf_digits TEXT,
+  email TEXT NOT NULL,
+  request_id TEXT,
+  status TEXT NOT NULL,
+  verified_at TIMESTAMPTZ,
+  raw_response JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS email_verifications_lookup_idx
+  ON email_verifications (cpf_digits, email, created_at DESC);
+-- Migração pra quem já tinha a tabela criada com cpf_digits NOT NULL (versão
+-- anterior, antes da sessão hospedada existir sem CPF) — idempotente, não falha
+-- se a coluna já for nullable.
+ALTER TABLE email_verifications ALTER COLUMN cpf_digits DROP NOT NULL;
+
 -- Histórico de consultas de CPF (auditoria) — uma linha por fornecedor consultado,
 -- não por request (uma chamada a /api/consulta grava duas linhas: nomadpay + legitimuz).
 CREATE TABLE IF NOT EXISTS cpf_consultas (
@@ -155,11 +178,50 @@ export async function registerIpAttempt(cpfDigits, maxAttempts) {
   return rows[0] || { attempt_count: maxAttempts };
 }
 
+export async function recordEmailVerificationAttempt(cpfDigits, email, requestId, status, rawResponse, verified = false) {
+  await pool.query(
+    `INSERT INTO email_verifications (cpf_digits, email, request_id, status, verified_at, raw_response)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [cpfDigits, email, requestId, status, verified ? new Date() : null, rawResponse ? JSON.stringify(rawResponse) : null],
+  );
+}
+
+// Usada por /api/ip e /api/verificacao pra saber se pode seguir sem repetir a
+// verificação: precisa de um "Approved" pra esse EMAIL (não checa CPF — na sessão
+// hospedada da página de demo o CPF ainda nem existe quando o email é confirmado),
+// feito há no máximo `maxAgeMinutes`.
+export async function findVerifiedEmail(email, maxAgeMinutes) {
+  const { rows } = await pool.query(
+    `SELECT verified_at FROM email_verifications
+     WHERE email = $1 AND status = 'Approved'
+       AND verified_at > now() - ($2 || ' minutes')::interval
+     ORDER BY verified_at DESC LIMIT 1`,
+    [email, maxAgeMinutes],
+  );
+  return rows[0] || null;
+}
+
 export async function recordCpfConsulta(cpfDigits, source, found, rawResponse) {
   await pool.query(
     `INSERT INTO cpf_consultas (cpf_digits, source, found, raw_response) VALUES ($1, $2, $3, $4)`,
     [cpfDigits, source, found, rawResponse ? JSON.stringify(rawResponse) : null],
   );
+}
+
+// Usada por /api/email/enviar pra exigir "GET /api/cpf?cpf=..." antes: sem isso, o
+// nome da pessoa não existe ainda quando o código de e-mail é mandado, e a sessão
+// aparece sem nome no dashboard da Didit (mesmo problema que já resolvemos pra
+// sessão hospedada da página de demo).
+export async function findRecentCpfConsulta(cpfDigits, source, maxAgeMinutes) {
+  const { rows } = await pool.query(
+    `SELECT found, raw_response FROM cpf_consultas
+     WHERE cpf_digits = $1 AND source = $2
+       AND created_at > now() - ($3 || ' minutes')::interval
+     ORDER BY created_at DESC LIMIT 1`,
+    [cpfDigits, source, maxAgeMinutes],
+  );
+  if (!rows[0]) return null;
+  return { found: rows[0].found, data: rows[0].raw_response };
 }
 
 async function getLatestCpfConsulta(cpfDigits, source) {

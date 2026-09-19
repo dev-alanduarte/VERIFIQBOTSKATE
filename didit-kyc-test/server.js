@@ -8,6 +8,7 @@ import {
   initSchema, findProcessedDocument, markDocumentProcessed, registerIpAttempt,
   recordCpfConsulta, recordVerificationStep, recordVerificationFile,
   getLatestVerificationFile, getFullBundle, listApiTokens,
+  recordEmailVerificationAttempt, findVerifiedEmail, findRecentCpfConsulta,
 } from './src/db.js';
 import { lookupCpfNomadPay } from './src/services/nomadpay.js';
 import { checkCpfLegitimuz } from './src/services/legitimuz.js';
@@ -19,11 +20,25 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 const apiKey = process.env.DIDIT_API_KEY;
 const diditBase = 'https://verification.didit.me/v3';
+// workflow_id de um workflow no Console da Didit com "Email" + "Device & IP
+// Analysis" habilitados (os dois no MESMO workflow — uma sessão só cobre ambos).
+// Usado exclusivamente pela página de demo (public/), como primeira etapa do
+// ciclo — o /api/ip "clássico" (ip/risk/, chamado por /api/verificacao e pela
+// própria página de demo depois) continua existindo e funcionando igual.
+const onboardingWorkflowId = process.env.DIDIT_IP_WORKFLOW_ID;
 
 // Política de duplicidade facial (Face Search). Configurável via .env — não são
 // valores universais, ajuste conforme o apetite a risco do produto.
 const FACE_DUPLICATE_BLOCK_THRESHOLD = Number(process.env.FACE_DUPLICATE_BLOCK_THRESHOLD || 95);
 const FACE_DUPLICATE_REVIEW_THRESHOLD = Number(process.env.FACE_DUPLICATE_REVIEW_THRESHOLD || 90);
+
+// Validade do email já confirmado (sessão hospedada, GET /api/sessao/:id com
+// "Approved") — esse é o prazo que /api/ip e /api/verificacao aceitam sem exigir
+// nova verificação.
+const EMAIL_VERIFICATION_MAX_AGE_MINUTES = Number(process.env.EMAIL_VERIFICATION_MAX_AGE_MINUTES || 30);
+// Janela de validade da consulta de CPF exigida antes de POST /api/sessao — sem
+// isso o nome não existe ainda quando a sessão é criada na Didit.
+const CPF_CONSULTA_MAX_AGE_MINUTES = Number(process.env.CPF_CONSULTA_MAX_AGE_MINUTES || 30);
 
 // Teto de tentativas de checagem de IP por CPF — sem isso, a pessoa podia clicar em
 // "Enviar" quantas vezes quisesse (cada clique é uma chamada paga a ip/risk/) até o
@@ -67,6 +82,9 @@ function requireApiKey(_req, res, next) {
 }
 
 const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: 20 });
+// Mais apertado que o de CPF: cada sessão criada é uma cobrança de verdade da
+// Didit (Email + Device & IP Analysis), não dá pra deixar abusar.
+const sessaoRateLimit = rateLimit({ windowMs: 60_000, max: 5 });
 
 // A "conta" nesta demo é a pessoa sendo verificada (o CPF), não o navegador de quem
 // está testando — daí vendor_data vir de nome+CPF em vez de uma sessão de cookie:
@@ -532,8 +550,104 @@ app.post('/api/ip', requireBearerToken, requireApiKey, async (req, res, next) =>
     const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '') || undefined;
     if (!cpfDigits) return res.status(400).json({ error: 'CPF é obrigatório.' });
 
+    // Mesmo gate de e-mail do /api/verificacao — é aqui que o fluxo em etapas (usado
+    // pela página de demo) faz a primeira chamada de verdade à Didit, então é aqui
+    // que faz sentido barrar sem e-mail confirmado, sem precisar mudar performIpCheck
+    // (que também é usado por /api/verificacao, que já se auto-protege antes de chegar aqui).
+    const email = String(req.body.email || '').trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: 'Email é obrigatório.' });
+    const verifiedEmail = await findVerifiedEmail(email, EMAIL_VERIFICATION_MAX_AGE_MINUTES);
+    if (!verifiedEmail) {
+      return res.status(403).json({
+        status: 'blocked',
+        reason: 'EMAIL_NAO_VERIFICADO',
+        message: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
+      });
+    }
+
     const outcome = await performIpCheck(req, { nome, cpfDigits });
     res.status(outcome.httpStatus).json(outcome.body);
+  } catch (error) { next(error); }
+});
+
+// ---- Sessão hospedada única (Email + Device & IP Analysis no mesmo workflow) ----
+// Usada SÓ pela página de demo (public/), que roda num navegador de verdade — não
+// existe atalho servidor-a-servidor pra nenhum dos dois módulos (confirmado na doc
+// da Didit: ambos são "session-only", só o SDK rodando no navegador da pessoa
+// coleta o fingerprint/confere o código). Uma sessão só, criada no início do
+// fluxo, resolve as duas coisas de uma vez — metade do custo de ter duas sessões
+// separadas, e é reaproveitada (ver localStorage em app.js) em vez de criar uma
+// nova a cada cancelamento/retry, então não dobra de novo por aí.
+// Exige CPF consultado antes (ver findRecentCpfConsulta) — é isso que garante que
+// TODO mundo que consumir a API (não só a página de demo) segue exatamente o
+// mesmo ciclo CPF → Email (tela hospedada, "Secured by Didit") → Foto → Enviar,
+// com o nome sempre etiquetado certo no dashboard da Didit desde essa etapa.
+app.post('/api/sessao', requireBearerToken, requireApiKey, sessaoRateLimit, async (req, res, next) => {
+  try {
+    if (!onboardingWorkflowId) {
+      return res.status(500).json({ error: 'DIDIT_IP_WORKFLOW_ID não configurada.' });
+    }
+    const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '');
+    if (cpfDigits.length !== 11) return res.status(400).json({ error: 'CPF inválido.' });
+
+    const [nomadConsulta, legitimuzConsulta] = await Promise.all([
+      findRecentCpfConsulta(cpfDigits, 'nomadpay', CPF_CONSULTA_MAX_AGE_MINUTES),
+      findRecentCpfConsulta(cpfDigits, 'legitimuz', CPF_CONSULTA_MAX_AGE_MINUTES),
+    ]);
+    if (!nomadConsulta && !legitimuzConsulta) {
+      return res.status(428).json({
+        error: 'CPF_NAO_CONSULTADO',
+        message: 'Consulte o CPF antes: GET /api/cpf, /api/legitimuz ou /api/consulta — e depois chame /api/sessao com o mesmo cpf.',
+      });
+    }
+    const nome =
+      (nomadConsulta?.found && nomadConsulta.data?.data?.pessoa?.dados?.NOME) ||
+      (legitimuzConsulta?.found && legitimuzConsulta.data?.basic_data?.name) ||
+      undefined;
+    const vendorData = buildVendorData(nome, cpfDigits);
+
+    const response = await fetch(`${diditBase}/session/`, {
+      method: 'POST',
+      headers: diditHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        workflow_id: onboardingWorkflowId,
+        vendor_data: vendorData,
+        metadata: nome ? { nome } : undefined,
+      }),
+    });
+    const session = await parseDiditResponse(response);
+    res.json({ sessionId: session.session_id, url: session.url });
+  } catch (error) { next(error); }
+});
+
+// Chamado (pela página de demo, depois do SDK fechar com didit:completed, OU por
+// qualquer outro sistema fazendo polling) pra buscar a decisão da sessão e tirar
+// dela os dois resultados: email_verifications[] (grava em email_verifications,
+// a mesma tabela/gate que /api/verificacao consulta) e ip_analyses[] (só
+// devolvido pra auditoria/exibição; não tem gate próprio).
+app.get('/api/sessao/:sessionId', requireBearerToken, requireApiKey, async (req, res, next) => {
+  try {
+    const response = await fetch(`${diditBase}/session/${req.params.sessionId}/decision/`, {
+      headers: diditHeaders(),
+    });
+    const decision = await parseDiditResponse(response);
+
+    const ipAnalysis = (decision.ip_analyses || [])[0] || null;
+    const emailVerification = (decision.email_verifications || [])[0] || null;
+    const email = emailVerification?.email ? String(emailVerification.email).toLowerCase() : null;
+    const emailStatus = emailVerification?.status || null;
+
+    // Sem CPF nesse ponto do fluxo (a sessão roda antes de "CPF e foto") — só dá
+    // pra gravar em email_verifications, que aceita cpf_digits nulo de propósito.
+    // O ip_analysis não tem onde persistir sem CPF; volta só na resposta mesmo,
+    // pra debug/exibição na página — quem decide o fluxo é o /api/ip normal.
+    if (email) {
+      recordEmailVerificationAttempt(null, email, req.params.sessionId, emailStatus, decision, emailStatus === 'Approved').catch((error) => {
+        console.error('Falha ao registrar confirmação de email (sessão hospedada):', error.message);
+      });
+    }
+
+    res.json({ status: decision.status, email, emailStatus, ipAnalysis });
   } catch (error) { next(error); }
 });
 
@@ -588,15 +702,37 @@ app.post('/api/selfie', requireBearerToken, requireApiKey, upload.single('selfie
   } catch (error) { next(error); }
 });
 
+
 // Fluxo completo numa chamada só: CPF + foto entram, a Didit e o resumo completo
 // saem. Faz o que o navegador faz em várias etapas (consulta de CPF, geração do
-// documento em <canvas>, ip → document → selfie) tudo no servidor, sem depender de
-// nenhuma página — pensado pra outro sistema integrar direto, sem UI no meio.
+// documento em <canvas>, document → selfie) tudo no servidor, sem depender de
+// nenhuma página — pensado pra outro sistema integrar direto (ver documentacao.md
+// pro ciclo completo: CPF → sessão de email → foto → aqui).
+//
+// Desde a etapa de e-mail: exige um GET /api/sessao/:id "Approved" recente (mesmo
+// email) ANTES de qualquer outra coisa — quem integra chama POST /api/cpf,
+// POST /api/sessao (abre a URL retornada num navegador) e GET /api/sessao/:id
+// primeiro, só depois manda o cpf+foto pra cá. O resto do ciclo (nomadpay →
+// compliance → documento → selfie) continua exatamente como era.
 app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('foto'), async (req, res, next) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'A foto é obrigatória.' });
     const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '');
     if (cpfDigits.length !== 11) return res.status(400).json({ error: 'CPF inválido.' });
+
+    // 0) Gate de e-mail — precisa ter passado pela sessão hospedada (POST /api/sessao
+    // + GET /api/sessao/:id) antes, pra esse mesmo email, há no máximo
+    // EMAIL_VERIFICATION_MAX_AGE_MINUTES.
+    const email = String(req.body.email || '').trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: 'Email é obrigatório.' });
+    const verifiedEmail = await findVerifiedEmail(email, EMAIL_VERIFICATION_MAX_AGE_MINUTES);
+    if (!verifiedEmail) {
+      return res.status(403).json({
+        status: 'blocked',
+        reason: 'EMAIL_NAO_VERIFICADO',
+        message: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
+      });
+    }
 
     // 1) Consulta o CPF (mesmo gate de compliance de /api/cpf: bloqueia PEP/óbito).
     const nomadResult = await lookupCpfNomadPay(cpfDigits);
@@ -623,17 +759,14 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     const vendorData = buildVendorData(nome, cpfDigits);
     const tipo = documentType === 'rg' ? 'RG' : 'CNH';
 
-    // 3) IP do visitante.
-    const ipOutcome = await performIpCheck(req, { nome, cpfDigits });
-    if (ipOutcome.blocked) return res.status(ipOutcome.httpStatus).json({ tipo, nome, ...ipOutcome.body });
-
-    // 4) Documento gerado → Didit.
+    // 3) Documento gerado → Didit. (Checagem de IP via ip/risk/ removida do ciclo —
+    // a Device & IP Analysis já vem coberta pela sessão hospedada de email.)
     const front = { buffer: frenteBuffer, mimetype: 'image/png', originalname: 'frente.png' };
     const back = { buffer: versoBuffer, mimetype: 'image/png', originalname: 'verso.png' };
     const docOutcome = await performDocumentVerification({ cpfDigits, documentNumber, nome, vendorData, front, back });
     if (docOutcome.blocked) return res.status(docOutcome.httpStatus).json({ tipo, nome, ...docOutcome.body });
 
-    // 5) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
+    // 4) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
     // navegador: prova de vida + face search + face match contra o retrato extraído).
     recordVerificationFile(cpfDigits, vendorData, 'selfie', req.file.mimetype, req.file.buffer).catch((error) => {
       console.error('Falha ao registrar arquivo (selfie):', error.message);
@@ -645,7 +778,7 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     });
 
     res.status(selfieOutcome.httpStatus).json({
-      tipo, nome, ipAddress: ipOutcome.ipAddress, ...selfieOutcome.body,
+      tipo, nome, ...selfieOutcome.body,
     });
   } catch (error) { next(error); }
 });

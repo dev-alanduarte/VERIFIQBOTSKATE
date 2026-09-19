@@ -6,18 +6,34 @@
   <title>KYC automático Didit</title>
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="style.css">
+  <script src="https://unpkg.com/@didit-protocol/sdk-web/dist/didit-sdk.umd.min.js"></script>
 </head>
 <body>
   <main>
     <h1>Verificação automática</h1>
-    <p class="intro">CPF + foto (gera o documento) → confere a prévia → envia IP e documento juntos para a Didit → selfie automática.</p>
+    <p class="intro">CPF (consulta os dados) → confirma o email → foto (gera o documento) → confere a prévia → envia IP e documento juntos para a Didit → selfie automática.</p>
 
-    <section id="document-step">
-      <div class="title"><span>1</span><h2>CPF e foto</h2></div>
-      <form id="document-form">
+    <section id="cpf-step">
+      <div class="title"><span>1</span><h2>CPF</h2></div>
+      <form id="cpf-form">
         <label>CPF<input name="cpf" id="cpf" placeholder="000.000.000-00" maxlength="14" required></label>
+        <button>Consultar CPF</button>
+      </form>
+      <pre id="cpf-result"></pre>
+    </section>
+
+    <section id="email-step" class="locked">
+      <div class="title"><span>2</span><h2>Confirmar email</h2></div>
+      <form id="email-form">
+        <button id="email-start-button">Verificar email</button>
+      </form>
+      <pre id="email-result"></pre>
+    </section>
+
+    <section id="document-step" class="locked">
+      <div class="title"><span>3</span><h2>Foto</h2></div>
+      <form id="document-form">
         <label>Foto (rosto)<input name="foto" id="foto" type="file" accept="image/*" capture="user" required></label>
-        <label>País declarado (ISO-3, opcional)<input id="country" maxlength="3" placeholder="BRA"></label>
         <button>Gerar documento</button>
       </form>
       <div id="preview-wrap" style="display:none">
@@ -31,9 +47,8 @@
     </section>
 
     <section id="send-step" class="locked">
-      <div class="title"><span>2</span><h2>Enviar</h2></div>
-      <button id="send-button">Enviar IP e documento</button>
-      <pre id="ip-result"></pre>
+      <div class="title"><span>4</span><h2>Enviar</h2></div>
+      <button id="send-button">Enviar documento</button>
       <pre id="document-result"></pre>
       <pre id="selfie-result"></pre>
       <pre id="final-result"></pre>

@@ -77,7 +77,11 @@ Certbot:
 ```nginx
 server {
     listen 80;
-    server_name seu-dominio.com;
+    server_name verificauto.tech www.verificauto.tech;
+
+    # o app aceita upload de até 10MB por arquivo (multer, server.js) — o padrão do
+    # Nginx é 1MB e corta antes de chegar no app (413 Request Entity Too Large)
+    client_max_body_size 20M;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -89,8 +93,19 @@ server {
 }
 ```
 
+Salve isso em `/etc/nginx/sites-available/verificauto.tech`, ative e teste:
+
 ```bash
-sudo certbot --nginx -d seu-dominio.com
+ln -s /etc/nginx/sites-available/verificauto.tech /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+```
+
+Confirme que o DNS já propagou antes do certbot (`dig verificauto.tech +short` deve
+retornar `2.57.91.91`), depois:
+
+```bash
+apt-get install -y certbot python3-certbot-nginx
+certbot --nginx -d verificauto.tech -d www.verificauto.tech
 ```
 
 ## 6. Firewall
