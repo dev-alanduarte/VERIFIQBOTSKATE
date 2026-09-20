@@ -265,13 +265,17 @@ async function performDocumentVerification({ cpfDigits, documentNumber, nome, ve
     (warning) => warning.risk === 'POSSIBLE_DUPLICATED_USER',
   );
   if (duplicateWarning) {
-    await markDocumentProcessed(cpfDigits, documentNumber, vendorData, 'blocked_duplicate_user');
+    // Não persiste bloqueio no CPF aqui (sem markDocumentProcessed) — é comum a Didit
+    // acusar duplicidade por causa da FOTO enviada (ex.: mesma selfie reaproveitada),
+    // não por fraude real. Bloquear o CPF permanentemente impediria o usuário de
+    // corrigir isso reenviando um novo documento/foto (mesmo tratamento dado à
+    // duplicidade de rosto do Face Search, em performSelfieVerification).
     return {
       blocked: true, httpStatus: 409,
       body: {
         status: 'blocked',
         reason: 'POSSIBLE_DUPLICATED_USER',
-        message: 'Foi encontrado um documento com o mesmo rosto em outra sessão. Verificação bloqueada.',
+        message: 'Foi encontrado um documento com o mesmo rosto em outra sessão. Envie novamente o upload com outra imagem.',
         vendorData,
         result,
       },
@@ -401,10 +405,16 @@ async function performSelfieVerification({
   );
 
   if (blocklistedMatch || blockedDuplicate) {
-    return finalize(409, 'blocked_duplicate_face', {
-      status: 'blocked',
+    // Assim como no aviso de duplicidade do documento (performDocumentVerification),
+    // não persistimos bloqueio nenhum no CPF por causa disso — o Face Search pode
+    // acusar duplicidade pela FOTO específica enviada (ex.: mesma selfie reaproveitada
+    // em outra conta de teste), então a resposta certa é pedir uma nova foto, não
+    // barrar a conta de vez. Se o rosto for realmente o mesmo, uma nova foto dele
+    // vai continuar batendo aqui — o retry não "escapa" de uma duplicidade real.
+    return finalize(409, 'duplicate_face_retry', {
+      status: 'retry_required',
       reason: 'FACE_ALREADY_USED_BY_ANOTHER_ACCOUNT',
-      message: 'Este rosto já está associado a outra conta.',
+      message: 'Este rosto já está associado a outra conta (foto duplicada). Envie novamente o upload com outra imagem.',
       liveness,
       faceSearch,
     });

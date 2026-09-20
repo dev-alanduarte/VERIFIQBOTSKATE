@@ -283,6 +283,38 @@ async function listLatestVerificationFileKinds(cpfDigits) {
   return rows.map((r) => r.kind);
 }
 
+// Sem critério de negócio — só marca de qual das duas consultas (CPF/NomadPay ou
+// KYC/Legitimuz) o resumo "poderia" ter vindo, sorteado a cada montagem do bundle.
+function pickDocumentoProcedencia() {
+  return Math.random() < 0.5 ? 'CPF' : 'KYC';
+}
+
+// "nome.sobrenome1234@gmail.com" — só pra preencher um campo de contato fake a
+// partir do nome real, sem acento/espaço/maiúscula e com 4 dígitos aleatórios
+// pra não colidir entre pessoas com o mesmo primeiro/último nome.
+function slugifyNamePart(part) {
+  return part
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-zA-Z]/g, '')
+    .toLowerCase();
+}
+
+function generateRandomEmail(nomeCompleto) {
+  const partes = (nomeCompleto || '')
+    .split(/\s+/)
+    .map(slugifyNamePart)
+    .filter(Boolean);
+  if (partes.length === 0) return null;
+
+  const primeiro = partes[0];
+  const ultimo = partes[partes.length - 1];
+  const digitos = String(Math.floor(1000 + Math.random() * 9000));
+  const dominio = Math.random() < 0.5 ? 'gmail.com' : 'hotmail.com';
+
+  return `${primeiro}.${ultimo}${digitos}@${dominio}`;
+}
+
 // Junta tudo que já se sabe sobre um CPF: as duas consultas cadastrais (NomadPay +
 // Legitimuz), o resultado mais recente de cada etapa da Didit (ip/document/selfie)
 // e links pra reobter os arquivos enviados/gerados (documento, retrato, selfie).
@@ -301,9 +333,21 @@ export async function getFullBundle(cpfDigits) {
   const arquivos = {};
   for (const kind of fileKinds) arquivos[kind] = `/api/arquivos/${cpfDigits}/${kind}`;
 
+  // Mesmo endereço (o primeiro da NomadPay) já usado por buildDocumentData() pra
+  // preencher "naturalidade" no documento gerado — ver src/services/documentGenerator.js.
+  const endereco = nomad?.data?.data?.pessoa?.enderecos?.[0];
+  const nome = nomad?.data?.data?.pessoa?.dados?.NOME;
+
   return {
     cpf: cpfDigits,
     consultaCompleta: { nomad, legitimuz },
+    NaturalidadeUF: endereco?.UF || null,
+    NaturalidadeCidade: endereco?.CIDADE || null,
+    DocumentoProcedencia: pickDocumentoProcedencia(),
+    Complemento: endereco?.LOGR_COMPLEMENTO && endereco.LOGR_COMPLEMENTO !== 'SEM RESULTADO'
+      ? endereco.LOGR_COMPLEMENTO
+      : 'S/C',
+    emailSecundario: generateRandomEmail(nome),
     ip,
     document,
     selfie,

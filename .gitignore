@@ -10,5 +10,6 @@ build/
 # generated test documents with personal names, don't publish
 GERADORCNH/public/documentos/
 didit-kyc-test/public/documentos/
+didit-kyc-test/GERADORCNH/public/documentos/
 
 *.md
