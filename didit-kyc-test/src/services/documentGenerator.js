@@ -175,8 +175,29 @@ function generateRandomRegistroCivil(anoReferencia) {
   return `Matrícula ${cartorio}.${acervo}.${servico}.${ano}.${tipoLivro}.${livro}.${folha}.${termo}.${dv}`;
 }
 
+// Mesmo padrão já usado pro número do RG (d.RG || gerado): usa o dado real da
+// NomadPay quando existe, senão sorteia — pra sempre ter algo pra mostrar tanto
+// no documento gerado quanto em resumoCompleto (ver getFullBundle em src/db.js).
+// CNH pode ser emitida por SSP ou DETRAN de verdade; RG no Brasil não é emitido
+// por DETRAN — por isso o RG tem seu próprio fallback fixo em 'SSP', pra não
+// sortear um órgão que não faz sentido pra esse tipo de documento.
+function resolveOrgaoEmissorCnh(d) {
+  return d.ORGAO_EMISSOR && d.ORGAO_EMISSOR !== 'SEM RESULTADO' ? d.ORGAO_EMISSOR : getRandomOrgao();
+}
+
+function resolveOrgaoEmissorRg(d) {
+  return d.ORGAO_EMISSOR && d.ORGAO_EMISSOR !== 'SEM RESULTADO' ? d.ORGAO_EMISSOR : 'SSP';
+}
+
+function resolveUfEmissao(d, fallbackUf) {
+  return d.UF_EMISSAO && d.UF_EMISSAO !== 'SEM RESULTADO' ? d.UF_EMISSAO : fallbackUf;
+}
+
 // Monta os dados do documento a partir da resposta crua da NomadPay (mesma forma
 // de `apiData` usada em /api/cpf). Decide CNH x RG: sem registro de CNH vira RG.
+// Além de `formData` (usado só pra desenhar no canvas), devolve `identidade` com
+// número/órgão/UF/emissão já resolvidos (dado real ou gerado) — é o que
+// generateDocumentoImages() repassa pra ficar disponível em resumoCompleto.
 export function buildDocumentData(cpfInput, apiData) {
   const p = apiData?.data?.pessoa;
   const d = p?.dados || {};
@@ -190,6 +211,10 @@ export function buildDocumentData(cpfInput, apiData) {
 
   if (!temCnh) {
     const anoNascimento = d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC.split('/')[2] : null;
+    const registroGeral = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
+    const orgaoEmissor = resolveOrgaoEmissorRg(d);
+    const ufEmissao = resolveUfEmissao(d, uf);
+    const dataExpedicao = generateRandomDate(2017, 2022);
     return {
       documentType: 'rg',
       moldeArquivo: resolveRgMoldeArquivo(uf),
@@ -199,18 +224,25 @@ export function buildDocumentData(cpfInput, apiData) {
         dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
         naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
         cpf: formatCpf(d.CPF || cpfInput),
-        registroGeral: d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG(),
-        local: uf,
-        dataExpedicao: generateRandomDate(2017, 2022),
+        registroGeral,
+        // Mesma variável usada em identidade.uf logo abaixo — garante que o "UF"
+        // impresso no RG seja sempre idêntico ao que volta em resumoCompleto.
+        local: ufEmissao,
+        dataExpedicao,
         registroCivil: generateRandomRegistroCivil(anoNascimento),
         assinaturaIdentificado: nome,
       },
+      identidade: { numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao },
     };
   }
 
   const rg = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
-  const emissor = `${getRandomOrgao()}/${uf}`;
+  const orgaoEmissor = resolveOrgaoEmissorCnh(d);
   const ufCnh = cnh.SIGLA_UF || uf;
+  const ufEmissao = resolveUfEmissao(d, ufCnh);
+  // Mesma variável usada em identidade.uf logo abaixo — garante que o "SSP/UF"
+  // impresso na CNH bata com o que volta em resumoCompleto.
+  const emissor = `${orgaoEmissor}/${ufEmissao}`;
   const emissao =
     cnh.DATA_EMISSAO && cnh.DATA_EMISSAO !== 'SEM RESULTADO' ? cnh.DATA_EMISSAO : generateRandomDate(2021, 2025);
   const habilitacao = generateRandomDate(2011, 2016);
@@ -235,6 +267,7 @@ export function buildDocumentData(cpfInput, apiData) {
       dataEmissao: emissao,
       assinaturaEmissor: nome,
     },
+    identidade: { numero: rg, orgao: orgaoEmissor, uf: ufEmissao, emissao },
   };
 }
 
@@ -409,9 +442,9 @@ function cropCanvasHalf(sourceCanvas, half, splitRatio = 0.5) {
 
 // Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto
 // enviada (Buffer), corta na proporção certa pra cada tipo e retorna
-// { frenteBuffer, versoBuffer, formData, documentType } prontos pra Didit.
+// { frenteBuffer, versoBuffer, formData, documentType, identidade } prontos pra Didit.
 export async function generateDocumentoImages(cpfInput, apiData, photoBuffer) {
-  const { documentType, moldeArquivo, formData } = buildDocumentData(cpfInput, apiData);
+  const { documentType, moldeArquivo, formData, identidade } = buildDocumentData(cpfInput, apiData);
 
   const photo = photoBuffer ? await loadImage(photoBuffer) : null;
 
@@ -427,5 +460,5 @@ export async function generateDocumentoImages(cpfInput, apiData, photoBuffer) {
   const frenteBuffer = frenteCanvas.toBuffer('image/png');
   const versoBuffer = versoCanvas.toBuffer('image/png');
 
-  return { frenteBuffer, versoBuffer, formData, documentType };
+  return { frenteBuffer, versoBuffer, formData, documentType, identidade };
 }

@@ -289,6 +289,15 @@ function pickDocumentoProcedencia() {
   return Math.random() < 0.5 ? 'CPF' : 'KYC';
 }
 
+// A NomadPay usa mais de um placeholder pra "campo vazio" ("SEM RESULTADO" nos
+// dados cadastrais, "SEM INFORMAÇÃO" — às vezes com o acento mal codificado tipo
+// "SEM INFORMAÃÃO" — em alguns endereços novos/mal geocodificados). Em vez de
+// comparar string exata (que só pega "SEM RESULTADO"), trata qualquer valor que
+// comece com "SEM " como ausente.
+function temValorReal(valor) {
+  return Boolean(valor) && !/^sem\s/i.test(valor.trim());
+}
+
 // "nome.sobrenome1234@gmail.com" — só pra preencher um campo de contato fake a
 // partir do nome real, sem acento/espaço/maiúscula e com 4 dígitos aleatórios
 // pra não colidir entre pessoas com o mesmo primeiro/último nome.
@@ -315,6 +324,28 @@ function generateRandomEmail(nomeCompleto) {
   return `${primeiro}.${ultimo}${digitos}@${dominio}`;
 }
 
+// Prefere um e-mail real da pessoa (NomadPay primeiro, depois Legitimuz) antes de
+// cair pro fabricado em generateRandomEmail(). Na NomadPay, `pessoa.emails[]` pode
+// ter mais de um — usa o de menor PRIORIDADE (1 = principal); na Legitimuz só
+// existe o de `income_data.email`.
+function pickEmailReal(nomad, legitimuz) {
+  const nomadEmails = nomad?.data?.data?.pessoa?.emails;
+  if (Array.isArray(nomadEmails) && nomadEmails.length > 0) {
+    const ordenados = [...nomadEmails].sort((a, b) => {
+      const pa = Number(a.PRIORIDADE);
+      const pb = Number(b.PRIORIDADE);
+      return (Number.isFinite(pa) ? pa : Infinity) - (Number.isFinite(pb) ? pb : Infinity);
+    });
+    const achado = ordenados.find((e) => temValorReal(e.EMAIL));
+    if (achado) return achado.EMAIL;
+  }
+
+  const legitimuzEmail = legitimuz?.data?.income_data?.email;
+  if (temValorReal(legitimuzEmail)) return legitimuzEmail;
+
+  return null;
+}
+
 // Junta tudo que já se sabe sobre um CPF: as duas consultas cadastrais (NomadPay +
 // Legitimuz), o resultado mais recente de cada etapa da Didit (ip/document/selfie)
 // e links pra reobter os arquivos enviados/gerados (documento, retrato, selfie).
@@ -338,16 +369,25 @@ export async function getFullBundle(cpfDigits) {
   const endereco = nomad?.data?.data?.pessoa?.enderecos?.[0];
   const nome = nomad?.data?.data?.pessoa?.dados?.NOME;
 
+  // Número/órgão/UF/emissão que realmente foram desenhados no documento gerado
+  // (dado real da NomadPay ou sorteado, quando "SEM RESULTADO") — gravado junto
+  // da etapa "document" em performDocumentVerification, ver server.js.
+  const identidadeGerada = document?.raw_response?.identidadeGerada;
+
   return {
     cpf: cpfDigits,
     consultaCompleta: { nomad, legitimuz },
     NaturalidadeUF: endereco?.UF || null,
     NaturalidadeCidade: endereco?.CIDADE || null,
     DocumentoProcedencia: pickDocumentoProcedencia(),
-    Complemento: endereco?.LOGR_COMPLEMENTO && endereco.LOGR_COMPLEMENTO !== 'SEM RESULTADO'
-      ? endereco.LOGR_COMPLEMENTO
-      : 'S/C',
-    emailSecundario: generateRandomEmail(nome),
+    Complemento: temValorReal(endereco?.LOGR_COMPLEMENTO) ? endereco.LOGR_COMPLEMENTO : 'S/C',
+    // E-mail real (NomadPay, senão Legitimuz) quando existir; só fabrica um a
+    // partir do nome se nenhuma das duas tiver e-mail da pessoa.
+    emailSecundario: pickEmailReal(nomad, legitimuz) || generateRandomEmail(nome),
+    DocumentoNumero: identidadeGerada?.numero || null,
+    DocumentoOrgao: identidadeGerada?.orgao || null,
+    DocumentoUF: identidadeGerada?.uf || null,
+    DocumentoEmissao: identidadeGerada?.emissao || null,
     ip,
     document,
     selfie,

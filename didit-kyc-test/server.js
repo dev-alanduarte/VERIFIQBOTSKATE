@@ -209,7 +209,7 @@ async function performIpCheck(req, { nome, cpfDigits }) {
   return { blocked: false, httpStatus: 200, vendorData, ipAddress, body: { vendorData, ipAddress, result } };
 }
 
-async function performDocumentVerification({ cpfDigits, documentNumber, nome, vendorData, front, back }) {
+async function performDocumentVerification({ cpfDigits, documentNumber, nome, vendorData, front, back, identidade }) {
   // Guarda o que foi enviado (documento gerado/enviado frente/verso) já aqui, antes
   // de qualquer bloqueio — "tudo que foi enviado" precisa ficar recuperável mesmo
   // que o resto do fluxo pare, e reaproveitável depois via /api/arquivos.
@@ -254,7 +254,14 @@ async function performDocumentVerification({ cpfDigits, documentNumber, nome, ve
   const result = await parseDiditResponse(response);
   const idVerification = result.id_verification || {};
 
-  recordVerificationStep(cpfDigits, vendorData, 'document', idVerification.status, result).catch((error) => {
+  // `identidade` só vem preenchido quando o documento foi gerado por nós (fluxo
+  // /api/verificacao) — é o número/órgão/UF/emissão que realmente foi desenhado
+  // no documento (dado real da NomadPay ou sorteado), não uma nova tentativa de
+  // adivinhar isso depois. Ver buildDocumentData() em src/services/documentGenerator.js.
+  recordVerificationStep(cpfDigits, vendorData, 'document', idVerification.status, {
+    ...result,
+    ...(identidade ? { identidadeGerada: identidade } : {}),
+  }).catch((error) => {
     console.error('Falha ao registrar etapa de verificação (document):', error.message);
   });
 
@@ -762,7 +769,7 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     }
 
     // 2) Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto.
-    const { frenteBuffer, versoBuffer, formData, documentType } =
+    const { frenteBuffer, versoBuffer, formData, documentType, identidade } =
       await generateDocumentoImages(cpfDigits, nomadResult.data, req.file.buffer);
     const nome = formData.nome;
     const documentNumber = formData.docIdentidade || formData.registroGeral;
@@ -773,7 +780,9 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     // a Device & IP Analysis já vem coberta pela sessão hospedada de email.)
     const front = { buffer: frenteBuffer, mimetype: 'image/png', originalname: 'frente.png' };
     const back = { buffer: versoBuffer, mimetype: 'image/png', originalname: 'verso.png' };
-    const docOutcome = await performDocumentVerification({ cpfDigits, documentNumber, nome, vendorData, front, back });
+    const docOutcome = await performDocumentVerification({
+      cpfDigits, documentNumber, nome, vendorData, front, back, identidade,
+    });
     if (docOutcome.blocked) return res.status(docOutcome.httpStatus).json({ tipo, nome, ...docOutcome.body });
 
     // 4) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
