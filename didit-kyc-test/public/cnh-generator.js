@@ -112,7 +112,7 @@ const FONT_STACKS = {
   texto: '"Courier New OS", "Courier New", monospace',
   espelho: '"Arial MT Pro", Arial, sans-serif',
   assinatura: '"Bimbo Trial", cursive',
-  rgTexto: '"Tahoma RG", Tahoma, Geneva, sans-serif',
+  rgTexto: '"Segoe UI RG", "Segoe UI", Tahoma, Geneva, sans-serif',
 };
 
 const ORGAOS_EMISSORES = ["SSP", "DETRAN"];
@@ -370,14 +370,47 @@ async function renderDocumentoCanvas(formData, moldeArquivo, photoDataUrl) {
   return canvas;
 }
 
+// Halo suave ("vidro fosco") atrás dos campos de texto do RG, sem borrar o
+// próprio glifo — se borrasse o texto inteiro (ctx.filter = blur()), a média
+// do blur dilui a opacidade do núcleo da letra e o texto fica "desbotado".
+// shadowBlur cria uma sombra borrada atrás do texto enquanto o fillText em
+// si continua 100% nítido/opaco por cima, igual ao efeito feito no server
+// (halo borrado + camada nítida por cima).
+const RG_TEXT_HALO_BLUR_PX = 3;
+const RG_TEXT_HALO_COLOR = "#33382a";
+
+// Contorno reforçando o fillText pra engordar o traço da letra (fica mais
+// "forte"/denso) — fillText sozinho, em fonte pequena (8-11px), fica fino
+// demais. Mantido em 0 pra bater com a tonalidade mais fina dos campos
+// impressos de referência (ex.: "XXXXXXXXXXXXX" do campo DNI no molde) — com
+// reforço o texto gerado ficava sensivelmente mais grosso/escuro que o resto
+// do molde.
+const RG_TEXT_STROKE_PX = 0;
+
+// Cor dos campos impressos/datilografados do RG (tudo exceto a assinatura).
+// Preto puro (#000000) fica denso/artificial demais perto do resto do molde —
+// medindo o "XXXXXXXXXXXXX" de referência (campo DNI) a tinta impressa lá é um
+// cinza-oliva envelhecido (~rgb(70,78,56)), não preto sólido.
+const RG_TEXT_COLOR = "#33382a";
+
 // Mesma lógica de renderDocumentoCanvas, mas pro molde de RG: resolução
-// nativa do molde (487x672), campos, fonte (Tahoma RG) e caixa de foto próprios.
+// nativa do molde (487x672), campos, fonte (Segoe UI RG) e caixa de foto próprios.
+//
+// Diferente da CNH (molde já em alta resolução nativa, 1400x1960 = 700x980 *
+// RENDER_SCALE — 1 px do molde bate com 1 px do canvas, sem reamostragem), o
+// molde do RG é só 487x672. Se o texto fosse desenhado direto num canvas 2x
+// (como antes), o fundo saía borrado pela ampliação do canvas e o texto saía
+// nítido — de perto fica visivelmente "mais limpo" que o resto do documento
+// (ex.: comparado com o "XXXXXXXXXXXXXXX" impresso no próprio molde). Por
+// isso aqui desenhamos tudo — fundo, foto e texto — num rascunho na
+// resolução nativa do molde e só depois ampliamos o composto inteiro de uma
+// vez: texto e fundo passam pela mesma reamostragem e ficam com a mesma
+// "textura" de pixel.
 async function renderRgDocumentoCanvas(formData, moldeArquivo, photoDataUrl) {
-  const canvas = document.createElement("canvas");
-  canvas.width = RG_CANVAS_W * RENDER_SCALE;
-  canvas.height = RG_CANVAS_H * RENDER_SCALE;
-  const ctx = canvas.getContext("2d");
-  ctx.scale(RENDER_SCALE, RENDER_SCALE);
+  const draft = document.createElement("canvas");
+  draft.width = RG_CANVAS_W;
+  draft.height = RG_CANVAS_H;
+  const ctx = draft.getContext("2d");
 
   const bg = await loadImage(getRgMoldeUrl(moldeArquivo));
   ctx.drawImage(bg, 0, 0, RG_CANVAS_W, RG_CANVAS_H);
@@ -389,6 +422,12 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photoDataUrl) {
       console.warn("Não foi possível desenhar a foto no RG:", error);
     }
   }
+
+  ctx.save();
+  ctx.shadowColor = RG_TEXT_HALO_COLOR;
+  ctx.shadowBlur = RG_TEXT_HALO_BLUR_PX;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
 
   Object.keys(RG_TEXT_POSITIONS).forEach((field) => {
     const pos = RG_TEXT_POSITIONS[field];
@@ -402,7 +441,10 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photoDataUrl) {
     const fontWeight = isSignature ? 400 : 700;
     const fontFamily = isSignature ? FONT_STACKS.assinatura : FONT_STACKS.rgTexto;
 
-    ctx.fillStyle = "#000000";
+    ctx.fillStyle = isSignature ? "#000000" : RG_TEXT_COLOR;
+    ctx.strokeStyle = isSignature ? "#000000" : RG_TEXT_COLOR;
+    ctx.shadowColor = isSignature ? "#000000" : RG_TEXT_HALO_COLOR;
+    ctx.lineWidth = isSignature ? 0 : RG_TEXT_STROKE_PX;
     ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
     ctx.textAlign = "left";
 
@@ -411,6 +453,7 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photoDataUrl) {
       const maxWidthPx = RG_WRAP_MAX_PX[field] ?? 250;
       const lineHeight = fontSize * 1.2;
       wrapText(ctx, value, maxWidthPx).forEach((line, i) => {
+        if (ctx.lineWidth > 0) ctx.strokeText(line, pos.x, pos.y + i * lineHeight);
         ctx.fillText(line, pos.x, pos.y + i * lineHeight);
       });
     } else if (isSignature) {
@@ -422,9 +465,19 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photoDataUrl) {
       ctx.fillText(value, pos.x, pos.y + ascent + leading);
     } else {
       ctx.textBaseline = "top";
+      if (ctx.lineWidth > 0) ctx.strokeText(value, pos.x, pos.y);
       ctx.fillText(value, pos.x, pos.y);
     }
   });
+
+  ctx.restore();
+
+  // Amplia o rascunho inteiro (fundo + foto + texto) de uma vez só, igual o
+  // molde sozinho era ampliado antes — mesma reamostragem pra tudo.
+  const canvas = document.createElement("canvas");
+  canvas.width = RG_CANVAS_W * RENDER_SCALE;
+  canvas.height = RG_CANVAS_H * RENDER_SCALE;
+  canvas.getContext("2d").drawImage(draft, 0, 0, canvas.width, canvas.height);
 
   return canvas;
 }

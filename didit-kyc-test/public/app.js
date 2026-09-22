@@ -237,6 +237,23 @@ $("document-form").addEventListener("submit", async (event) => {
   }
 });
 
+// Foto/documento/selfie recusados não têm "corrigir e tentar de novo" — a Didit já
+// consumiu aquela tentativa. O jeito de tentar de novo é escolher outra foto e gerar
+// o documento de novo; o email verificado na etapa 2 continua valendo (dentro do
+// prazo de EMAIL_VERIFICATION_MAX_AGE_MINUTES no servidor), não precisa repetir.
+function restartFromPhoto(message) {
+  pendingDocumento = null;
+  $("send-step").classList.add("locked");
+  $("foto").value = "";
+  $("preview-wrap").style.display = "none";
+  for (const id of ["document-result", "selfie-result", "final-result"]) {
+    $(id).className = "";
+    $(id).textContent = "";
+  }
+  show("generate-result", message, false);
+  $("document-step").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 $("send-button").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   if (!pendingDocumento) return;
@@ -258,7 +275,18 @@ $("send-button").addEventListener("click", async (event) => {
     docForm.append("cpf", cpfDigits);
     docForm.append("documentNumber", formData.docIdentidade || formData.registroGeral || "");
     docForm.append("nome", formData.nome || "");
-    const docData = await request("/api/document", { method: "POST", body: docForm });
+    let docData;
+    try {
+      docData = await request("/api/document", { method: "POST", body: docForm });
+    } catch (error) {
+      // Documento bloqueado (ex.: POSSIBLE_DUPLICATED_USER) — recusa de conteúdo,
+      // não falha técnica: reinicia a partir da foto.
+      if (error.data?.status === "blocked") {
+        restartFromPhoto(`❌ Foto recusada: ${error.data.message || error.message} Escolha outra foto e tente de novo.`);
+        return;
+      }
+      throw error;
+    }
 
     show("document-result", {
       status: docData.result.id_verification?.status,
@@ -266,7 +294,8 @@ $("send-button").addEventListener("click", async (event) => {
       avisos: docData.result.id_verification?.warnings,
     });
     if (docData.result.id_verification?.status !== "Approved") {
-      throw new Error(`Documento com status ${docData.result.id_verification?.status}; fluxo interrompido.`);
+      restartFromPhoto(`❌ Foto recusada: documento com status ${docData.result.id_verification?.status}. Escolha outra foto e tente de novo.`);
+      return;
     }
 
     // 3) Reusa a mesma foto enviada como selfie (prova de vida + face match)
@@ -275,16 +304,31 @@ $("send-button").addEventListener("click", async (event) => {
     selfieForm.append("selfie", fotoFile, fotoFile.name || "selfie.jpg");
     selfieForm.append("cpf", cpfDigits);
     selfieForm.append("nome", formData.nome || "");
-    const selfieData = await request("/api/selfie", { method: "POST", body: selfieForm });
+    let selfieData;
+    try {
+      selfieData = await request("/api/selfie", { method: "POST", body: selfieForm });
+    } catch (error) {
+      // Prova de vida reprovada (400) ou rosto duplicado (409) — idem, recusa de
+      // conteúdo: reinicia a partir da foto em vez de só mostrar o erro.
+      restartFromPhoto(`❌ Foto recusada: ${error.data?.error || error.data?.message || error.message} Escolha outra foto e tente de novo.`);
+      return;
+    }
 
     // 202 Accepted: Face Search encontrou uma possível duplicidade (não é erro de rede,
-    // por isso request() não lançou) — mas o fluxo para aqui, sem rodar o Face Match.
+    // por isso request() não lançou) — fluxo também reinicia a partir da foto, como
+    // qualquer outra recusa de selfie, em vez de deixar o usuário parado esperando.
     if (selfieData.status === "manual_review") {
       show("selfie-result", {
         provaDeVida: selfieData.liveness.liveness,
         faceSearch: selfieData.faceSearch,
       });
-      show("final-result", `⏳ ${selfieData.message}`, false);
+      restartFromPhoto(`⏳ ${selfieData.message} Escolha outra foto e tente de novo.`);
+      return;
+    }
+
+    const faceMatchStatus = selfieData.faceMatch?.face_match?.status;
+    if (faceMatchStatus && faceMatchStatus !== "Approved") {
+      restartFromPhoto(`❌ Foto recusada: selfie não confere com o documento (status ${faceMatchStatus}). Escolha outra foto e tente de novo.`);
       return;
     }
 

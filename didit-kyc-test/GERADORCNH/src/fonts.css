@@ -41,6 +41,12 @@
 .texto-rg {
   font-family: "Tahoma RG", Tahoma, Geneva, sans-serif;
   font-weight: 700;
+  /* Preto puro (herdado do container #rg-canvas) fica denso/artificial
+     demais perto do resto do molde — medindo a tinta impressa de referência
+     (ex.: "XXXXXXXXXXXXX" do campo DNI) o tom real é um cinza-oliva
+     envelhecido, não preto sólido. Mesma cor usada no canvas de exportação
+     (cnhgenerator.jsx) e nos geradores de didit-kyc-test. */
+  color: #33382a;
 }
 
 .texto-espelho {

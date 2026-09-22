@@ -17,6 +17,15 @@ const writeDataUrl = async (dataUrl, filePath) => {
   await fs.writeFile(filePath, Buffer.from(base64, "base64"));
 };
 
+// A extensão real depende do formato exportado pelo canvas (canvas.toDataURL
+// pode mandar "image/png" ou "image/jpeg") — lida do próprio data URL em vez
+// de fixa, pra não salvar bytes JPEG com nome ".png" (ou vice-versa).
+const extensionFromDataUrl = (dataUrl) => {
+  const match = /^data:image\/(\w+);base64,/.exec(String(dataUrl));
+  const type = match ? match[1] : "png";
+  return type === "jpeg" ? "jpg" : type;
+};
+
 function saveDocumentoPlugin() {
   return {
     name: "save-documento",
@@ -44,8 +53,8 @@ function saveDocumentoPlugin() {
           const dir = path.join(process.cwd(), "public", "documentos", slug);
           await fs.mkdir(dir, { recursive: true });
 
-          await writeDataUrl(frente, path.join(dir, "frente.png"));
-          await writeDataUrl(verso, path.join(dir, "verso.png"));
+          await writeDataUrl(frente, path.join(dir, `frente.${extensionFromDataUrl(frente)}`));
+          await writeDataUrl(verso, path.join(dir, `verso.${extensionFromDataUrl(verso)}`));
 
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify({ success: true, folder: `public/documentos/${slug}` }));

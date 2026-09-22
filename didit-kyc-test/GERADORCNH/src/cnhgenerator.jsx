@@ -1,14 +1,14 @@
-import React, { useEffect, useRef, useState } from "react";
 import {
-  Upload,
   Download,
+  Loader2,
   RotateCcw,
-  ZoomIn,
-  ZoomOut,
   Save,
   Search,
-  Loader2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 const DEFAULT_TEXT_POSITIONS = {
   nome: { x: 150, y: 118 },
@@ -42,8 +42,27 @@ const DEFAULT_IMAGE_POSITION = {
 // SP.jpg continua em disco (não foi apagado), mas fica de fora deste pool
 // de propósito — o molde não ficou bom o suficiente pra ser usado.
 const MOLDES_LIST = [
-  "AC", "AL", "AP", "BA", "CE", "DF", "MA", "MG", "MS", "MT", "PA", "PB",
-  "PE", "PI", "PR", "RN", "RO", "RR", "RS", "SC", "SE",
+  "AC",
+  "AL",
+  "AP",
+  "BA",
+  "CE",
+  "DF",
+  "MA",
+  "MG",
+  "MS",
+  "MT",
+  "PA",
+  "PB",
+  "PE",
+  "PI",
+  "PR",
+  "RN",
+  "RO",
+  "RR",
+  "RS",
+  "SC",
+  "SE",
 ];
 const MOLDES_MAPEAVEIS = new Set(MOLDES_LIST);
 
@@ -68,9 +87,32 @@ const getMoldeUrl = (arquivo) => `/cnhmoldes/${arquivo}.jpg`;
 // MG/RJ/RS/SP voltaram a ter molde próprio (mesmo registro dos demais,
 // conferido visualmente) e saíram do resolveRgMoldeArquivo/sorteio aleatório.
 const RG_MOLDES_LIST = [
-  "AC", "AL", "AP", "AM", "BA", "CE", "ES", "GO", "MA", "MG", "MS", "MT",
-  "PA", "PB", "PE", "PI", "PR", "RJ", "RN", "RO", "RR", "RS", "SC", "SE",
-  "SP", "TO",
+  "AC",
+  "AL",
+  "AP",
+  "AM",
+  "BA",
+  "CE",
+  "ES",
+  "GO",
+  "MA",
+  "MG",
+  "MS",
+  "MT",
+  "PA",
+  "PB",
+  "PE",
+  "PI",
+  "PR",
+  "RJ",
+  "RN",
+  "RO",
+  "RR",
+  "RS",
+  "SC",
+  "SE",
+  "SP",
+  "TO",
 ];
 const RG_MOLDES_DISPONIVEIS = new Set(RG_MOLDES_LIST);
 
@@ -112,7 +154,13 @@ const RG_COMPACT_FIELDS = new Set(["registroCivil"]);
 // "naturalidade" menor (linha "DATA DE NASCIMENTO / NATURALIDADE" também é
 // apertada, e o valor deixou de incluir a UF, então nem precisava do tamanho
 // grande padrão).
-const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9 };
+const RG_FIELD_FONT_SIZES = {
+  registroGeral: 10,
+  local: 10,
+  dataExpedicao: 10,
+  naturalidade: 9,
+  dataNascimento: 10,
+};
 
 // Largura de quebra de linha (em px, não em "ch") de cada campo que estoura
 // pra várias linhas — em px porque é o espaço físico disponível até a borda
@@ -120,6 +168,40 @@ const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, n
 // isso quebrava errado ao reduzir o fontSize). "nome" começa em x=120 (bem
 // mais espaço até a borda direita) e "filiação" em x=285 (bem mais estreito).
 const RG_WRAP_MAX_PX = { nome: 340, filiacao: 175 };
+
+// Efeito "tinta absorvida pelo papel": blend mode multiply + leve blur +
+// preto levemente translúcido em vez de #000 sólido, pra imitar tinta de
+// impressora se misturando à textura do molde em vez de ficar "colada" por
+// cima dele. O campo de número de documento de identidade da CNH
+// (docIdentidade / DNI) recebe um blur mais forte e opacidade reduzida,
+// simulando desgaste/borrão físico do documento original — os demais
+// campos (incluindo registroGeral do RG) usam só o blur leve padrão.
+const INK_COLOR = "rgba(20, 20, 20, 0.92)";
+const INK_BLUR = "blur(0.4px)";
+const WORN_BLUR = "blur(0.9px)";
+const WORN_OPACITY = 0.8;
+
+// Recompressão JPEG uniforme na imagem final (fundo + foto + texto já
+// compostos) para dar aparência de foto/scan de baixa qualidade — aplicada
+// por igual na imagem inteira, não só ao redor do texto, então não cria
+// uma assinatura de compressão diferente nas áreas com texto.
+const EXPORT_JPEG_QUALITY = 0.8;
+const WORN_FIELDS = new Set();
+
+// Blur bem leve na foto do titular, pra combinar com o restante do
+// documento "envelhecido" (texto e imagem final já usam o mesmo tipo de
+// suavização).
+const PHOTO_BLUR = "blur(0.1px)";
+const PHOTO_OPACITY = 0.75;
+
+const getInkStyle = (field) => {
+  const isWorn = WORN_FIELDS.has(field);
+  return {
+    mixBlendMode: "multiply",
+    filter: isWorn ? WORN_BLUR : INK_BLUR,
+    opacity: isWorn ? WORN_OPACITY : 1,
+  };
+};
 
 // Limite de caracteres do nome no documento (CNH e RG) — por mais que a API
 // devolva um nome maior, no documento (e na assinatura, que reaproveita o
@@ -184,7 +266,9 @@ const CNHGenerator = () => {
     registroCivil: "Matrícula 000000.01.55.1990.1.00000.000.0000000.00",
     assinaturaIdentificado: "NOME DO TITULAR",
   });
-  const [rgTextPositions, setRgTextPositions] = useState(DEFAULT_RG_TEXT_POSITIONS);
+  const [rgTextPositions, setRgTextPositions] = useState(
+    DEFAULT_RG_TEXT_POSITIONS,
+  );
   const [rgMoldeArquivo, setRgMoldeArquivo] = useState("AC");
   const [rgImgPos, setRgImgPos] = useState(DEFAULT_RG_IMAGE_POSITION);
 
@@ -198,10 +282,20 @@ const CNHGenerator = () => {
         const text = await response.text();
         try {
           const config = JSON.parse(text);
-          if (config.textPositions) setTextPositions((current) => ({ ...current, ...config.textPositions }));
-          if (config.imgPos) setImgPos((current) => ({ ...current, ...config.imgPos }));
-          if (config.rgTextPositions) setRgTextPositions((current) => ({ ...current, ...config.rgTextPositions }));
-          if (config.rgImgPos) setRgImgPos((current) => ({ ...current, ...config.rgImgPos }));
+          if (config.textPositions)
+            setTextPositions((current) => ({
+              ...current,
+              ...config.textPositions,
+            }));
+          if (config.imgPos)
+            setImgPos((current) => ({ ...current, ...config.imgPos }));
+          if (config.rgTextPositions)
+            setRgTextPositions((current) => ({
+              ...current,
+              ...config.rgTextPositions,
+            }));
+          if (config.rgImgPos)
+            setRgImgPos((current) => ({ ...current, ...config.rgImgPos }));
         } catch (e) {
           console.warn("config.json não é um JSON válido");
         }
@@ -213,20 +307,25 @@ const CNHGenerator = () => {
   }, []);
 
   const generateRandomRG = () => {
-    const num = Math.floor(Math.random() * 10000000).toString().padStart(7, '0');
+    const num = Math.floor(Math.random() * 10000000)
+      .toString()
+      .padStart(7, "0");
     const digito = Math.floor(Math.random() * 9);
     return `${num}${digito}`;
   };
 
   const generateRandomDate = (startYear, endYear) => {
-    const year = Math.floor(Math.random() * (endYear - startYear + 1)) + startYear;
-    const month = String(Math.floor(Math.random() * 12) + 1).padStart(2, '0');
-    const day = String(Math.floor(Math.random() * 28) + 1).padStart(2, '0');
+    const year =
+      Math.floor(Math.random() * (endYear - startYear + 1)) + startYear;
+    const month = String(Math.floor(Math.random() * 12) + 1).padStart(2, "0");
+    const day = String(Math.floor(Math.random() * 28) + 1).padStart(2, "0");
     return `${day}/${month}/${year}`;
   };
 
   const generateRandomEspelho = () => {
-    return Math.floor(Math.random() * 10000000000).toString().padStart(10, '0');
+    return Math.floor(Math.random() * 10000000000)
+      .toString()
+      .padStart(10, "0");
   };
 
   const getRandomOrgao = () => {
@@ -253,9 +352,15 @@ const CNHGenerator = () => {
     const servico = "55"; // 55 = registro de nascimento
     const ano = anoReferencia || String(1970 + Math.floor(Math.random() * 40));
     const tipoLivro = "1";
-    const livro = String(Math.floor(Math.random() * 99999) + 1).padStart(5, "0");
+    const livro = String(Math.floor(Math.random() * 99999) + 1).padStart(
+      5,
+      "0",
+    );
     const folha = String(Math.floor(Math.random() * 999) + 1).padStart(3, "0");
-    const termo = String(Math.floor(Math.random() * 9999999) + 1).padStart(7, "0");
+    const termo = String(Math.floor(Math.random() * 9999999) + 1).padStart(
+      7,
+      "0",
+    );
     const dv = String(Math.floor(Math.random() * 100)).padStart(2, "0");
     return `Matrícula ${cartorio}.${acervo}.${servico}.${ano}.${tipoLivro}.${livro}.${folha}.${termo}.${dv}`;
   };
@@ -280,21 +385,26 @@ const CNHGenerator = () => {
         // Sem nenhum registro de CNH (array vazio ou sem NUMERO_CNH) não dá
         // pra gerar uma CNH de verdade — gera um RG (Carteira de Identidade)
         // no lugar, puxando o molde pela UF do endereço.
-        const temCnh = Boolean(cnh.NUMERO_CNH && cnh.NUMERO_CNH !== "SEM RESULTADO");
+        const temCnh = Boolean(
+          cnh.NUMERO_CNH && cnh.NUMERO_CNH !== "SEM RESULTADO",
+        );
 
         if (!temCnh) {
           setDocumentType("rg");
           setRgMoldeArquivo(resolveRgMoldeArquivo(uf));
 
-          const anoNascimento = d.NASC && d.NASC !== "SEM RESULTADO" ? d.NASC.split("/")[2] : null;
+          const anoNascimento =
+            d.NASC && d.NASC !== "SEM RESULTADO" ? d.NASC.split("/")[2] : null;
 
           setRgFormData({
             nome,
             filiacao: d.NOME_MAE || "NOME DA MÃE NÃO ENCONTRADO",
-            dataNascimento: d.NASC && d.NASC !== "SEM RESULTADO" ? d.NASC : "01/01/1990",
+            dataNascimento:
+              d.NASC && d.NASC !== "SEM RESULTADO" ? d.NASC : "01/01/1990",
             naturalidade: endereco ? endereco.CIDADE : "BRASÍLIA", // só a cidade, sem "- UF"
             cpf: formatCpf(d.CPF || cpfInput),
-            registroGeral: d.RG && d.RG !== "SEM RESULTADO" ? d.RG : generateRandomRG(),
+            registroGeral:
+              d.RG && d.RG !== "SEM RESULTADO" ? d.RG : generateRandomRG(),
             local: uf, // no RG esse campo é só a UF (ex.: "SP"), não "CIDADE - UF"
             dataExpedicao: generateRandomDate(2017, 2022),
             registroCivil: generateRandomRegistroCivil(anoNascimento),
@@ -311,7 +421,10 @@ const CNHGenerator = () => {
         // qual molde de fundo usar — prioriza ela sobre a UF do endereço.
         const ufCnh = cnh.SIGLA_UF || uf;
         setMoldeArquivo(resolveMoldeArquivo(ufCnh));
-        const emissao = cnh.DATA_EMISSAO && cnh.DATA_EMISSAO !== "SEM RESULTADO" ? cnh.DATA_EMISSAO : generateRandomDate(2021, 2025);
+        const emissao =
+          cnh.DATA_EMISSAO && cnh.DATA_EMISSAO !== "SEM RESULTADO"
+            ? cnh.DATA_EMISSAO
+            : generateRandomDate(2021, 2025);
         const habilitacao = generateRandomDate(2011, 2016);
         const registro = cnh.NUMERO_CNH;
         const espelho = generateRandomEspelho();
@@ -365,7 +478,14 @@ const CNHGenerator = () => {
   const handleDrag = (event, type, field = null) => {
     event.preventDefault();
     const isRg = documentType === "rg";
-    const currentPosition = type === "img" ? (isRg ? rgImgPos : imgPos) : (isRg ? rgTextPositions[field] : textPositions[field]);
+    const currentPosition =
+      type === "img"
+        ? isRg
+          ? rgImgPos
+          : imgPos
+        : isRg
+          ? rgTextPositions[field]
+          : textPositions[field];
     if (!currentPosition) return;
 
     const startMouseX = event.clientX;
@@ -382,8 +502,16 @@ const CNHGenerator = () => {
         else setImgPos((current) => ({ ...current, x: newX, y: newY }));
         return;
       }
-      if (isRg) setRgTextPositions((current) => ({ ...current, [field]: { x: newX, y: newY } }));
-      else setTextPositions((current) => ({ ...current, [field]: { x: newX, y: newY } }));
+      if (isRg)
+        setRgTextPositions((current) => ({
+          ...current,
+          [field]: { x: newX, y: newY },
+        }));
+      else
+        setTextPositions((current) => ({
+          ...current,
+          [field]: { x: newX, y: newY },
+        }));
     };
 
     const handleMouseUp = () => {
@@ -397,15 +525,24 @@ const CNHGenerator = () => {
 
   const changeImageScale = (amount) => {
     if (documentType === "rg") {
-      setRgImgPos((current) => ({ ...current, scale: Math.max(0.1, Number((current.scale + amount).toFixed(1))) }));
+      setRgImgPos((current) => ({
+        ...current,
+        scale: Math.max(0.1, Number((current.scale + amount).toFixed(1))),
+      }));
       return;
     }
-    setImgPos((current) => ({ ...current, scale: Math.max(0.1, Number((current.scale + amount).toFixed(1))) }));
+    setImgPos((current) => ({
+      ...current,
+      scale: Math.max(0.1, Number((current.scale + amount).toFixed(1))),
+    }));
   };
 
   const changeImageRotation = (amount) => {
     if (documentType === "rg") {
-      setRgImgPos((current) => ({ ...current, rotate: current.rotate + amount }));
+      setRgImgPos((current) => ({
+        ...current,
+        rotate: current.rotate + amount,
+      }));
       return;
     }
     setImgPos((current) => ({ ...current, rotate: current.rotate + amount }));
@@ -440,9 +577,19 @@ const CNHGenerator = () => {
 
     const ctx = half_canvas.getContext("2d");
     const sy = half === "bottom" ? splitY : 0;
-    ctx.drawImage(sourceCanvas, 0, sy, sourceCanvas.width, height, 0, 0, sourceCanvas.width, height);
+    ctx.drawImage(
+      sourceCanvas,
+      0,
+      sy,
+      sourceCanvas.width,
+      height,
+      0,
+      0,
+      sourceCanvas.width,
+      height,
+    );
 
-    return half_canvas.toDataURL("image/png");
+    return half_canvas.toDataURL("image/jpeg", EXPORT_JPEG_QUALITY);
   };
 
   const loadImage = (src) =>
@@ -506,6 +653,8 @@ const CNHGenerator = () => {
         ctx.beginPath();
         ctx.rect(-box.width / 2, -box.height / 2, box.width, box.height);
         ctx.clip();
+        ctx.filter = PHOTO_BLUR;
+        ctx.globalAlpha = PHOTO_OPACITY;
 
         const boxRatio = box.width / box.height;
         const imgRatio = photo.width / photo.height;
@@ -536,7 +685,8 @@ const CNHGenerator = () => {
       const value = String(formData[field] ?? "");
       if (!pos || !value) return;
 
-      const isVertical = field === "numeroEspelho" || field === "numeroEspelhosegundo";
+      const isVertical =
+        field === "numeroEspelho" || field === "numeroEspelhosegundo";
       const isRed = field === "registro" || field === "validade";
       const isSignature = field === "assinaturaEmissor";
       const isWrapping = field === "filiacao";
@@ -544,9 +694,20 @@ const CNHGenerator = () => {
       const fontSize = isVertical ? 26 : 19;
       const fontWeight = isVertical || isSignature ? 400 : 700;
       const fontStyle = isVertical ? "italic" : "normal";
-      const fontFamily = isVertical ? FONT_STACKS.espelho : isSignature ? FONT_STACKS.assinatura : FONT_STACKS.texto;
+      const fontFamily = isVertical
+        ? FONT_STACKS.espelho
+        : isSignature
+          ? FONT_STACKS.assinatura
+          : FONT_STACKS.texto;
 
-      ctx.fillStyle = isRed ? "#dc2626" : "#000000";
+      ctx.save();
+      {
+        const isWorn = WORN_FIELDS.has(field);
+        ctx.globalCompositeOperation = "multiply";
+        ctx.filter = isWorn ? WORN_BLUR : INK_BLUR;
+        ctx.globalAlpha = isWorn ? WORN_OPACITY : 1;
+      }
+      ctx.fillStyle = isRed ? "rgba(220, 38, 38, 0.92)" : INK_COLOR;
       ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
       ctx.textAlign = "left";
 
@@ -584,6 +745,7 @@ const CNHGenerator = () => {
         ctx.textBaseline = "top";
         ctx.fillText(value, pos.x, pos.y);
       }
+      ctx.restore();
     });
 
     return canvas;
@@ -596,11 +758,17 @@ const CNHGenerator = () => {
     const CANVAS_H = 672;
     const RENDER_SCALE = 2;
 
-    const canvas = document.createElement("canvas");
-    canvas.width = CANVAS_W * RENDER_SCALE;
-    canvas.height = CANVAS_H * RENDER_SCALE;
-    const ctx = canvas.getContext("2d");
-    ctx.scale(RENDER_SCALE, RENDER_SCALE);
+    // Molde do RG é baixa resolução nativa (487x672) — desenhar o texto já
+    // num canvas 2x deixa ele nítido enquanto o fundo (ampliado pelo canvas)
+    // fica borrado, destoando de perto do resto do documento (mesmo ajuste
+    // feito em didit-kyc-test/public/cnh-generator.js e
+    // src/services/documentGenerator.js). Por isso desenha-se tudo — fundo,
+    // foto e texto — na resolução nativa do molde e só depois amplia-se o
+    // composto inteiro de uma vez.
+    const draft = document.createElement("canvas");
+    draft.width = CANVAS_W;
+    draft.height = CANVAS_H;
+    const ctx = draft.getContext("2d");
 
     const bg = await loadImage(getRgMoldeUrl(rgMoldeArquivo));
     ctx.drawImage(bg, 0, 0, CANVAS_W, CANVAS_H);
@@ -622,6 +790,8 @@ const CNHGenerator = () => {
         ctx.beginPath();
         ctx.rect(-box.width / 2, -box.height / 2, box.width, box.height);
         ctx.clip();
+        ctx.filter = PHOTO_BLUR;
+        ctx.globalAlpha = PHOTO_OPACITY;
 
         const boxRatio = box.width / box.height;
         const imgRatio = photo.width / photo.height;
@@ -653,11 +823,24 @@ const CNHGenerator = () => {
       const isSignature = field === "assinaturaIdentificado";
       const isWrapping = field === "filiacao" || field === "nome";
 
-      const fontSize = RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
+      const fontSize =
+        RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
       const fontWeight = isSignature ? 400 : 700;
-      const fontFamily = isSignature ? FONT_STACKS.assinatura : FONT_STACKS.texto;
+      const fontFamily = isSignature
+        ? FONT_STACKS.assinatura
+        : FONT_STACKS.texto;
 
-      ctx.fillStyle = "#000000";
+      ctx.save();
+      {
+        const isWorn = WORN_FIELDS.has(field);
+        ctx.globalCompositeOperation = "multiply";
+        ctx.filter = isWorn ? WORN_BLUR : INK_BLUR;
+        ctx.globalAlpha = isWorn ? WORN_OPACITY : 1;
+      }
+      // Mesmo tom usado na prévia HTML (.texto-rg em fonts.css) e nos
+      // geradores de didit-kyc-test: cinza-oliva envelhecido em vez de preto
+      // puro, pra bater com a tinta impressa de referência do molde.
+      ctx.fillStyle = isSignature ? INK_COLOR : "#33382a";
       ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
       ctx.textAlign = "left";
 
@@ -679,7 +862,13 @@ const CNHGenerator = () => {
         ctx.textBaseline = "top";
         ctx.fillText(value, pos.x, pos.y);
       }
+      ctx.restore();
     });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = CANVAS_W * RENDER_SCALE;
+    canvas.height = CANVAS_H * RENDER_SCALE;
+    canvas.getContext("2d").drawImage(draft, 0, 0, canvas.width, canvas.height);
 
     return canvas;
   };
@@ -702,7 +891,8 @@ const CNHGenerator = () => {
         });
         const result = await response.json();
 
-        if (!result.success) throw new Error(result.error || "Falha ao salvar documento");
+        if (!result.success)
+          throw new Error(result.error || "Falha ao salvar documento");
         alert(`Documento salvo em ${result.folder}`);
         return;
       }
@@ -719,7 +909,8 @@ const CNHGenerator = () => {
       });
       const result = await response.json();
 
-      if (!result.success) throw new Error(result.error || "Falha ao salvar documento");
+      if (!result.success)
+        throw new Error(result.error || "Falha ao salvar documento");
       alert(`Documento salvo em ${result.folder}`);
     } catch (error) {
       console.error("Erro ao salvar documento:", error);
@@ -732,11 +923,12 @@ const CNHGenerator = () => {
   return (
     <div className="min-h-screen bg-zinc-950 p-4 font-sans text-zinc-100 md:p-8">
       <div className="mx-auto grid w-full max-w-7xl grid-cols-1 gap-8 lg:grid-cols-12">
-        
         <div className="h-fit max-h-[90vh] space-y-6 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl lg:col-span-4 print:hidden">
           <div className="flex flex-col gap-3">
-            <h1 className="text-lg font-bold tracking-tight">Consulta de Documento</h1>
-            
+            <h1 className="text-lg font-bold tracking-tight">
+              Consulta de Documento
+            </h1>
+
             <div className="flex flex-col gap-2">
               <div className="relative flex items-center">
                 <input
@@ -752,12 +944,20 @@ const CNHGenerator = () => {
                   disabled={isLoading}
                   className="absolute right-2 flex h-8 w-8 items-center justify-center rounded-md bg-blue-600 text-white transition-all hover:bg-blue-500 disabled:opacity-50"
                 >
-                  {isLoading ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}
+                  {isLoading ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : (
+                    <Search size={16} />
+                  )}
                 </button>
               </div>
               <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-black px-3 py-2">
-                <span className="text-[10px] font-bold uppercase text-zinc-500">Molde (UF)</span>
-                <span className="text-xs font-bold text-blue-400">{documentType === "rg" ? rgMoldeArquivo : moldeArquivo}</span>
+                <span className="text-[10px] font-bold uppercase text-zinc-500">
+                  Molde (UF)
+                </span>
+                <span className="text-xs font-bold text-blue-400">
+                  {documentType === "rg" ? rgMoldeArquivo : moldeArquivo}
+                </span>
               </div>
               <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-black p-1">
                 <button
@@ -792,39 +992,76 @@ const CNHGenerator = () => {
               >
                 <Save size={14} /> Config
               </button>
-              <input ref={fileInputRef} type="file" onChange={handleImageUpload} className="hidden" accept="image/*" />
+              <input
+                ref={fileInputRef}
+                type="file"
+                onChange={handleImageUpload}
+                className="hidden"
+                accept="image/*"
+              />
             </div>
           </div>
 
-          {image && (() => {
-            const activeImgPos = documentType === "rg" ? rgImgPos : imgPos;
-            return (
-              <div className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-black p-3">
-                <div className="flex flex-col gap-2">
-                  <label className="text-[10px] font-bold uppercase text-zinc-500">Zoom</label>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => changeImageScale(-0.1)} className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"><ZoomOut size={14} /></button>
-                    <span className="min-w-10 text-center text-xs">{activeImgPos.scale.toFixed(1)}x</span>
-                    <button onClick={() => changeImageScale(0.1)} className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"><ZoomIn size={14} /></button>
+          {image &&
+            (() => {
+              const activeImgPos = documentType === "rg" ? rgImgPos : imgPos;
+              return (
+                <div className="grid grid-cols-2 gap-3 rounded-xl border border-zinc-800 bg-black p-3">
+                  <div className="flex flex-col gap-2">
+                    <label className="text-[10px] font-bold uppercase text-zinc-500">
+                      Zoom
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => changeImageScale(-0.1)}
+                        className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"
+                      >
+                        <ZoomOut size={14} />
+                      </button>
+                      <span className="min-w-10 text-center text-xs">
+                        {activeImgPos.scale.toFixed(1)}x
+                      </span>
+                      <button
+                        onClick={() => changeImageScale(0.1)}
+                        className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"
+                      >
+                        <ZoomIn size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <label className="text-[10px] font-bold uppercase text-zinc-500">
+                      Rotação
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => changeImageRotation(-5)}
+                        className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"
+                      >
+                        <RotateCcw size={14} />
+                      </button>
+                      <span className="min-w-10 text-center text-xs">
+                        {activeImgPos.rotate}°
+                      </span>
+                      <button
+                        onClick={() => changeImageRotation(5)}
+                        className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"
+                      >
+                        <RotateCcw size={14} className="rotate-180" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-                <div className="flex flex-col gap-2">
-                  <label className="text-[10px] font-bold uppercase text-zinc-500">Rotação</label>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => changeImageRotation(-5)} className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"><RotateCcw size={14} /></button>
-                    <span className="min-w-10 text-center text-xs">{activeImgPos.rotate}°</span>
-                    <button onClick={() => changeImageRotation(5)} className="rounded bg-zinc-800 p-1.5 hover:bg-zinc-700"><RotateCcw size={14} className="rotate-180" /></button>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
+              );
+            })()}
 
           <div className="grid grid-cols-1 gap-3">
             {documentType === "rg"
               ? Object.keys(rgFormData).map((field) => (
                   <div key={field} className="space-y-1">
-                    <label className="ml-1 text-[10px] font-bold uppercase text-zinc-500">{field}</label>
+                    <label className="ml-1 text-[10px] font-bold uppercase text-zinc-500">
+                      {field}
+                    </label>
                     <input
                       type="text"
                       className="w-full rounded border border-zinc-800 bg-black p-2 text-sm outline-none transition-all focus:border-blue-500"
@@ -833,7 +1070,8 @@ const CNHGenerator = () => {
                         const value = e.target.value;
                         setRgFormData((prev) => {
                           const updated = { ...prev, [field]: value };
-                          if (field === "nome") updated.assinaturaIdentificado = value;
+                          if (field === "nome")
+                            updated.assinaturaIdentificado = value;
                           return updated;
                         });
                       }}
@@ -842,7 +1080,9 @@ const CNHGenerator = () => {
                 ))
               : Object.keys(formData).map((field) => (
                   <div key={field} className="space-y-1">
-                    <label className="ml-1 text-[10px] font-bold uppercase text-zinc-500">{field}</label>
+                    <label className="ml-1 text-[10px] font-bold uppercase text-zinc-500">
+                      {field}
+                    </label>
                     <input
                       type="text"
                       className="w-full rounded border border-zinc-800 bg-black p-2 text-sm outline-none transition-all focus:border-blue-500"
@@ -851,7 +1091,8 @@ const CNHGenerator = () => {
                         const value = e.target.value;
                         setFormData((prev) => {
                           const updated = { ...prev, [field]: value };
-                          if (field === "nome") updated.assinaturaEmissor = value;
+                          if (field === "nome")
+                            updated.assinaturaEmissor = value;
                           return updated;
                         });
                       }}
@@ -866,7 +1107,11 @@ const CNHGenerator = () => {
             disabled={isSaving}
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-sm font-bold uppercase tracking-wider shadow-lg transition-all hover:bg-blue-500 disabled:opacity-50"
           >
-            {isSaving ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
+            {isSaving ? (
+              <Loader2 size={18} className="animate-spin" />
+            ) : (
+              <Download size={18} />
+            )}
             {isSaving ? "Salvando..." : "Salvar documento"}
           </button>
         </div>
@@ -903,9 +1148,17 @@ const CNHGenerator = () => {
                 onMouseDown={(event) => handleDrag(event, "img")}
               >
                 {image ? (
-                  <img src={image} className="h-full w-full rounded-sm border border-zinc-300 object-cover" alt="Usuário" draggable={false} />
+                  <img
+                    src={image}
+                    className="h-full w-full rounded-sm border border-zinc-300 object-cover"
+                    style={{ filter: PHOTO_BLUR, opacity: PHOTO_OPACITY }}
+                    alt="Usuário"
+                    draggable={false}
+                  />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center border-2 border-dashed border-zinc-400 bg-zinc-200/50 p-2 text-center text-[10px] text-zinc-500">Foto não carregada</div>
+                  <div className="flex h-full w-full items-center justify-center border-2 border-dashed border-zinc-400 bg-zinc-200/50 p-2 text-center text-[10px] text-zinc-500">
+                    Foto não carregada
+                  </div>
                 )}
               </div>
 
@@ -913,7 +1166,9 @@ const CNHGenerator = () => {
                 {Object.keys(rgTextPositions).map((field) => {
                   const isSignature = field === "assinaturaIdentificado";
                   const isWrapping = field === "filiacao" || field === "nome";
-                  const fontClass = isSignature ? "texto-assinatura" : "texto-rg";
+                  const fontClass = isSignature
+                    ? "texto-assinatura"
+                    : "texto-rg";
 
                   return (
                     <div
@@ -926,10 +1181,14 @@ const CNHGenerator = () => {
                       style={{
                         left: `${rgTextPositions[field].x}px`,
                         top: `${rgTextPositions[field].y}px`,
-                        width: isWrapping ? `${RG_WRAP_MAX_PX[field] ?? 250}px` : undefined,
+                        width: isWrapping
+                          ? `${RG_WRAP_MAX_PX[field] ?? 250}px`
+                          : undefined,
                         fontSize: isSignature
                           ? "16px"
                           : `${RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11)}px`,
+                        color: INK_COLOR,
+                        ...getInkStyle(field),
                       }}
                     >
                       {rgFormData[field]}
@@ -973,19 +1232,33 @@ const CNHGenerator = () => {
                 onMouseDown={(event) => handleDrag(event, "img")}
               >
                 {image ? (
-                  <img src={image} className="h-full w-full rounded-sm border border-zinc-300 object-cover" alt="Usuário" draggable={false} />
+                  <img
+                    src={image}
+                    className="h-full w-full rounded-sm border border-zinc-300 object-cover"
+                    style={{ filter: PHOTO_BLUR, opacity: PHOTO_OPACITY }}
+                    alt="Usuário"
+                    draggable={false}
+                  />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center border-2 border-dashed border-zinc-400 bg-zinc-200/50 p-4 text-center text-xs text-zinc-500">Foto não carregada</div>
+                  <div className="flex h-full w-full items-center justify-center border-2 border-dashed border-zinc-400 bg-zinc-200/50 p-4 text-center text-xs text-zinc-500">
+                    Foto não carregada
+                  </div>
                 )}
               </div>
 
               <div className="pointer-events-none absolute inset-0 font-sans">
                 {Object.keys(textPositions).map((field) => {
-                  const isVertical = field === "numeroEspelho" || field === "numeroEspelhosegundo";
+                  const isVertical =
+                    field === "numeroEspelho" ||
+                    field === "numeroEspelhosegundo";
                   const isRed = field === "registro" || field === "validade";
                   const isSignature = field === "assinaturaEmissor";
                   const isWrapping = field === "filiacao";
-                  const fontClass = isVertical ? "texto-espelho" : isSignature ? "texto-assinatura" : "texto";
+                  const fontClass = isVertical
+                    ? "texto-espelho"
+                    : isSignature
+                      ? "texto-assinatura"
+                      : "texto";
 
                   return (
                     <div
@@ -1001,8 +1274,12 @@ const CNHGenerator = () => {
                         width: isWrapping ? "20ch" : undefined,
                         fontSize: isVertical ? "26px" : "19px",
                         fontStyle: isVertical ? "italic" : "normal",
-                        writingMode: isVertical ? "vertical-lr" : "horizontal-tb",
+                        writingMode: isVertical
+                          ? "vertical-lr"
+                          : "horizontal-tb",
                         transform: isVertical ? "rotate(180deg)" : "none",
+                        color: isRed ? "rgba(220, 38, 38, 0.92)" : INK_COLOR,
+                        ...getInkStyle(field),
                       }}
                     >
                       {formData[field]}
