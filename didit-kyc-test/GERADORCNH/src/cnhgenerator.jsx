@@ -811,7 +811,7 @@ const CNHGenerator = () => {
     }
 
     const FONT_STACKS = {
-      texto: '"Tahoma RG", Tahoma, Geneva, sans-serif',
+      texto: '"Segoe UI RG", "Segoe UI", Tahoma, Geneva, sans-serif',
       assinatura: '"Bimbo Trial", cursive',
     };
 
