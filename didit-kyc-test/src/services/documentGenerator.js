@@ -381,7 +381,7 @@ async function renderDocumentoCanvas(formData, moldeArquivo, photo) {
 // cinza-oliva envelhecido (~rgb(70,78,56)), não preto sólido. Opaco (alpha 1)
 // de propósito — ver RG_TEXT_ERODE_PX logo abaixo pra como o peso visual é
 // ajustado sem "desbotar" a tinta.
-const RG_TEXT_COLOR = '#22261c';
+const RG_TEXT_COLOR = '#2a2f22';
 
 // O node-canvas (Cairo) rasteriza a MESMA fonte/peso/tamanho com bem mais
 // cobertura de tinta que o Canvas de navegador que gerou a referência
@@ -397,7 +397,12 @@ const RG_TEXT_COLOR = '#22261c';
 // opaco. Valor calibrado medindo densidade de pixels escuros do "BRUNO
 // MANOEL DE LIMA TEIXEIRA" gerado aqui contra o mesmo texto na referência
 // (GERADORCNH/frente.jpg) até baterem.
-const RG_TEXT_ERODE_PX = 0.35;
+const RG_TEXT_ERODE_PX = 0.2;
+
+// Blur bem sutil (bem menor que o inicialmente tentado, 0.4px, que causava
+// "fantasma" no Cairo) — só pra tirar a serrilha/aspereza da erosão, sem
+// reintroduzir o traço duplicado.
+const RG_TEXT_BLUR = 'blur(0.15px)';
 
 // Cor da assinatura (mesma de GERADORCNH/src/cnhgenerator.jsx) — preto
 // levemente translúcido em vez de #000 sólido, pra combinar com o blend
@@ -438,11 +443,12 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     const fontWeight = isSignature ? 400 : 700;
     const fontFamily = isSignature ? FONT_STACKS.assinatura : FONT_STACKS.rgTexto;
 
-    // Nada de globalCompositeOperation "multiply" nem ctx.filter blur aqui —
-    // ambos testados e descartados: no node-canvas (Cairo), qualquer um dos
+    // globalCompositeOperation "multiply" e ctx.filter blur "normal" (0.4px)
+    // foram testados e descartados: no node-canvas (Cairo), qualquer um dos
     // dois sozinho já produz um "fantasma"/traço duplicado nas letras depois
     // da ampliação 2x do rascunho (comportamento diferente do Canvas de
-    // navegador).
+    // navegador). RG_TEXT_BLUR é bem mais fraco (0.15px) e só entra no
+    // preenchimento — não na erosão abaixo, pra não amplificar o fantasma.
     ctx.fillStyle = isSignature ? INK_COLOR : RG_TEXT_COLOR;
     ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
     ctx.textAlign = 'left';
@@ -452,7 +458,9 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     // o peso visual sem perder opacidade no núcleo. Só nos campos impressos
     // (não na assinatura, que já é fonte cursiva fina).
     const erode = (drawFn) => {
+      if (!isSignature) ctx.filter = RG_TEXT_BLUR;
       drawFn();
+      ctx.filter = 'none';
       if (!isSignature && RG_TEXT_ERODE_PX > 0) {
         ctx.save();
         ctx.globalCompositeOperation = 'destination-out';
