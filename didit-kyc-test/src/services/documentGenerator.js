@@ -92,20 +92,405 @@ function resolveRgMoldeArquivo(uf) {
 
 const getRgMoldePath = (arquivo) => path.join(PUBLIC_DIR, 'rgmoldes', `${arquivo}.jpg`);
 
-const RG_TEXT_POSITIONS = {
-  nome: { x: 197, y: 131 },
-  filiacao: { x: 199, y: 164 },
-  dataNascimento: { x: 198, y: 212 },
-  naturalidade: { x: 318, y: 212 },
-  assinaturaIdentificado: { x: 204, y: 273 },
-  cpf: { x: 66, y: 374 },
-  registroGeral: { x: 48, y: 405 },
-  local: { x: 151, y: 408 },
-  dataExpedicao: { x: 242, y: 405 },
-  registroCivil: { x: 46, y: 431 },
+// Posição de texto/foto calibrada por estado (mesmos valores de
+// GERADORCNH/public/rgconfig/config<UF>.js, gerados visualmente lá) — cada
+// molde de RG tem o texto impresso em coordenadas ligeiramente diferentes,
+// por isso não dá pra usar um único conjunto de posições pra todos os UFs.
+// Chaveado pelo MESMO valor que `resolveRgMoldeArquivo()` devolve (o molde
+// realmente sorteado/usado), não pelo UF real da pessoa.
+const RG_LAYOUT_BY_UF = {
+  AC: {
+    textPositions: {
+      nome: { x: 197, y: 121 },
+      filiacao: { x: 198, y: 154 },
+      dataNascimento: { x: 198, y: 209 },
+      naturalidade: { x: 320, y: 210 },
+      assinaturaIdentificado: { x: 249, y: 275 },
+      cpf: { x: 65, y: 374 },
+      registroGeral: { x: 46, y: 401 },
+      local: { x: 153, y: 402 },
+      dataExpedicao: { x: 241, y: 402 },
+      registroCivil: { x: 47, y: 429 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  AL: {
+    textPositions: {
+      nome: { x: 198, y: 120 },
+      filiacao: { x: 199, y: 152 },
+      dataNascimento: { x: 198, y: 208 },
+      naturalidade: { x: 320, y: 209 },
+      assinaturaIdentificado: { x: 245, y: 273 },
+      cpf: { x: 66, y: 374 },
+      registroGeral: { x: 47, y: 402 },
+      local: { x: 151, y: 402 },
+      dataExpedicao: { x: 241, y: 402 },
+      registroCivil: { x: 47, y: 431 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  AM: {
+    textPositions: {
+      nome: { x: 197, y: 120 },
+      filiacao: { x: 198, y: 152 },
+      dataNascimento: { x: 197, y: 208 },
+      naturalidade: { x: 318, y: 209 },
+      assinaturaIdentificado: { x: 241, y: 276 },
+      cpf: { x: 66, y: 373 },
+      registroGeral: { x: 47, y: 402 },
+      local: { x: 150, y: 402 },
+      dataExpedicao: { x: 240, y: 402 },
+      registroCivil: { x: 47, y: 429 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  AP: {
+    textPositions: {
+      nome: { x: 199, y: 121 },
+      filiacao: { x: 199, y: 153 },
+      dataNascimento: { x: 199, y: 208 },
+      naturalidade: { x: 320, y: 209 },
+      assinaturaIdentificado: { x: 248, y: 273 },
+      cpf: { x: 66, y: 374 },
+      registroGeral: { x: 47, y: 402 },
+      local: { x: 150, y: 401 },
+      dataExpedicao: { x: 240, y: 401 },
+      registroCivil: { x: 47, y: 430 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  BA: {
+    textPositions: {
+      nome: { x: 196, y: 120 },
+      filiacao: { x: 197, y: 151 },
+      dataNascimento: { x: 197, y: 206 },
+      naturalidade: { x: 317, y: 207 },
+      assinaturaIdentificado: { x: 253, y: 270 },
+      cpf: { x: 67, y: 374 },
+      registroGeral: { x: 47, y: 401 },
+      local: { x: 150, y: 401 },
+      dataExpedicao: { x: 240, y: 401 },
+      registroCivil: { x: 47, y: 430 },
+    },
+    imagePosition: { x: 0, y: 0, scale: 1, rotate: 0 },
+  },
+  CE: {
+    textPositions: {
+      nome: { x: 197, y: 120 },
+      filiacao: { x: 197, y: 153 },
+      dataNascimento: { x: 197, y: 208 },
+      naturalidade: { x: 317, y: 210 },
+      assinaturaIdentificado: { x: 246, y: 273 },
+      cpf: { x: 67, y: 374 },
+      registroGeral: { x: 47, y: 401 },
+      local: { x: 151, y: 402 },
+      dataExpedicao: { x: 241, y: 401 },
+      registroCivil: { x: 47, y: 432 },
+    },
+    imagePosition: { x: 0, y: 1, scale: 1, rotate: 0 },
+  },
+  ES: {
+    textPositions: {
+      nome: { x: 197, y: 119 },
+      filiacao: { x: 198, y: 151 },
+      dataNascimento: { x: 198, y: 206 },
+      naturalidade: { x: 318, y: 206 },
+      assinaturaIdentificado: { x: 247, y: 271 },
+      cpf: { x: 66, y: 374 },
+      registroGeral: { x: 47, y: 401 },
+      local: { x: 149, y: 402 },
+      dataExpedicao: { x: 240, y: 402 },
+      registroCivil: { x: 47, y: 430 },
+    },
+    imagePosition: { x: 0, y: 1, scale: 1, rotate: 0 },
+  },
+  GO: {
+    textPositions: {
+      nome: { x: 198, y: 120 },
+      filiacao: { x: 199, y: 152 },
+      dataNascimento: { x: 199, y: 207 },
+      naturalidade: { x: 318, y: 208 },
+      assinaturaIdentificado: { x: 245, y: 270 },
+      cpf: { x: 67, y: 378 },
+      registroGeral: { x: 47, y: 406 },
+      local: { x: 152, y: 407 },
+      dataExpedicao: { x: 241, y: 405 },
+      registroCivil: { x: 47, y: 433 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  MA: {
+    textPositions: {
+      nome: { x: 198, y: 119 },
+      filiacao: { x: 198, y: 150 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 318, y: 208 },
+      assinaturaIdentificado: { x: 241, y: 276 },
+      cpf: { x: 67, y: 378 },
+      registroGeral: { x: 47, y: 405 },
+      local: { x: 151, y: 406 },
+      dataExpedicao: { x: 241, y: 405 },
+      registroCivil: { x: 47, y: 435 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  MG: {
+    textPositions: {
+      nome: { x: 195, y: 118 },
+      filiacao: { x: 196, y: 149 },
+      dataNascimento: { x: 196, y: 205 },
+      naturalidade: { x: 317, y: 206 },
+      assinaturaIdentificado: { x: 212, y: 269 },
+      cpf: { x: 66, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 151, y: 399 },
+      dataExpedicao: { x: 241, y: 400 },
+      registroCivil: { x: 48, y: 430 },
+    },
+    imagePosition: { x: -1, y: -1, scale: 1, rotate: 0 },
+  },
+  MS: {
+    textPositions: {
+      nome: { x: 198, y: 120 },
+      filiacao: { x: 198, y: 151 },
+      dataNascimento: { x: 199, y: 207 },
+      naturalidade: { x: 319, y: 208 },
+      assinaturaIdentificado: { x: 251, y: 270 },
+      cpf: { x: 66, y: 378 },
+      registroGeral: { x: 46, y: 405 },
+      local: { x: 151, y: 404 },
+      dataExpedicao: { x: 242, y: 405 },
+      registroCivil: { x: 47, y: 434 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  MT: {
+    textPositions: {
+      nome: { x: 196, y: 120 },
+      filiacao: { x: 197, y: 151 },
+      dataNascimento: { x: 196, y: 207 },
+      naturalidade: { x: 317, y: 207 },
+      assinaturaIdentificado: { x: 241, y: 276 },
+      cpf: { x: 66, y: 373 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 150, y: 400 },
+      dataExpedicao: { x: 242, y: 399 },
+      registroCivil: { x: 47, y: 432 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  PA: {
+    textPositions: {
+      nome: { x: 197, y: 122 },
+      filiacao: { x: 198, y: 154 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 319, y: 207 },
+      assinaturaIdentificado: { x: 250, y: 270 },
+      cpf: { x: 66, y: 373 },
+      registroGeral: { x: 46, y: 404 },
+      local: { x: 149, y: 404 },
+      dataExpedicao: { x: 240, y: 404 },
+      registroCivil: { x: 47, y: 432 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  PB: {
+    textPositions: {
+      nome: { x: 197, y: 124 },
+      filiacao: { x: 198, y: 156 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 318, y: 207 },
+      assinaturaIdentificado: { x: 241, y: 276 },
+      cpf: { x: 65, y: 373 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 150, y: 401 },
+      dataExpedicao: { x: 241, y: 400 },
+      registroCivil: { x: 47, y: 428 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  PE: {
+    textPositions: {
+      nome: { x: 198, y: 124 },
+      filiacao: { x: 198, y: 156 },
+      dataNascimento: { x: 199, y: 207 },
+      naturalidade: { x: 319, y: 207 },
+      assinaturaIdentificado: { x: 252, y: 272 },
+      cpf: { x: 66, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 150, y: 400 },
+      dataExpedicao: { x: 242, y: 400 },
+      registroCivil: { x: 47, y: 428 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  PI: {
+    textPositions: {
+      nome: { x: 197, y: 125 },
+      filiacao: { x: 197, y: 156 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 319, y: 208 },
+      assinaturaIdentificado: { x: 247, y: 271 },
+      cpf: { x: 67, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 151, y: 400 },
+      dataExpedicao: { x: 241, y: 400 },
+      registroCivil: { x: 47, y: 432 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  PR: {
+    textPositions: {
+      nome: { x: 197, y: 126 },
+      filiacao: { x: 197, y: 157 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 318, y: 208 },
+      assinaturaIdentificado: { x: 241, y: 276 },
+      cpf: { x: 66, y: 372 },
+      registroGeral: { x: 47, y: 399 },
+      local: { x: 151, y: 401 },
+      dataExpedicao: { x: 241, y: 399 },
+      registroCivil: { x: 47, y: 428 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  RJ: {
+    textPositions: {
+      nome: { x: 195, y: 118 },
+      filiacao: { x: 195, y: 149 },
+      dataNascimento: { x: 195, y: 205 },
+      naturalidade: { x: 316, y: 205 },
+      assinaturaIdentificado: { x: 252, y: 269 },
+      cpf: { x: 67, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 150, y: 400 },
+      dataExpedicao: { x: 240, y: 398 },
+      registroCivil: { x: 47, y: 432 },
+    },
+    imagePosition: { x: -2, y: -1, scale: 1, rotate: 0 },
+  },
+  RN: {
+    textPositions: {
+      nome: { x: 197, y: 124 },
+      filiacao: { x: 197, y: 156 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 318, y: 208 },
+      assinaturaIdentificado: { x: 253, y: 271 },
+      cpf: { x: 67, y: 372 },
+      registroGeral: { x: 46, y: 400 },
+      local: { x: 151, y: 399 },
+      dataExpedicao: { x: 241, y: 400 },
+      registroCivil: { x: 48, y: 429 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  RO: {
+    textPositions: {
+      nome: { x: 197, y: 126 },
+      filiacao: { x: 197, y: 158 },
+      dataNascimento: { x: 197, y: 208 },
+      naturalidade: { x: 318, y: 208 },
+      assinaturaIdentificado: { x: 254, y: 271 },
+      cpf: { x: 67, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 152, y: 400 },
+      dataExpedicao: { x: 241, y: 400 },
+      registroCivil: { x: 47, y: 428 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  RR: {
+    textPositions: {
+      nome: { x: 198, y: 126 },
+      filiacao: { x: 198, y: 158 },
+      dataNascimento: { x: 198, y: 208 },
+      naturalidade: { x: 319, y: 209 },
+      assinaturaIdentificado: { x: 249, y: 271 },
+      cpf: { x: 67, y: 373 },
+      registroGeral: { x: 46, y: 400 },
+      local: { x: 151, y: 400 },
+      dataExpedicao: { x: 242, y: 400 },
+      registroCivil: { x: 49, y: 430 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
+  RS: {
+    textPositions: {
+      nome: { x: 196, y: 116 },
+      filiacao: { x: 196, y: 148 },
+      dataNascimento: { x: 196, y: 203 },
+      naturalidade: { x: 316, y: 204 },
+      assinaturaIdentificado: { x: 241, y: 276 },
+      cpf: { x: 66, y: 372 },
+      registroGeral: { x: 47, y: 401 },
+      local: { x: 151, y: 401 },
+      dataExpedicao: { x: 241, y: 400 },
+      registroCivil: { x: 47, y: 428 },
+    },
+    imagePosition: { x: 0, y: -3, scale: 1, rotate: 0 },
+  },
+  SC: {
+    textPositions: {
+      nome: { x: 198, y: 124 },
+      filiacao: { x: 199, y: 157 },
+      dataNascimento: { x: 199, y: 206 },
+      naturalidade: { x: 320, y: 207 },
+      assinaturaIdentificado: { x: 255, y: 271 },
+      cpf: { x: 67, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 152, y: 401 },
+      dataExpedicao: { x: 241, y: 400 },
+      registroCivil: { x: 47, y: 432 },
+    },
+    imagePosition: { x: 2, y: 0, scale: 1, rotate: 0 },
+  },
+  SE: {
+    textPositions: {
+      nome: { x: 196, y: 122 },
+      filiacao: { x: 197, y: 153 },
+      dataNascimento: { x: 197, y: 204 },
+      naturalidade: { x: 317, y: 205 },
+      assinaturaIdentificado: { x: 252, y: 268 },
+      cpf: { x: 66, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 151, y: 401 },
+      dataExpedicao: { x: 242, y: 400 },
+      registroCivil: { x: 47, y: 432 },
+    },
+    imagePosition: { x: -1, y: -2, scale: 1, rotate: 0 },
+  },
+  SP: {
+    textPositions: {
+      nome: { x: 197, y: 119 },
+      filiacao: { x: 198, y: 151 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 319, y: 208 },
+      assinaturaIdentificado: { x: 255, y: 271 },
+      cpf: { x: 66, y: 372 },
+      registroGeral: { x: 46, y: 401 },
+      local: { x: 151, y: 399 },
+      dataExpedicao: { x: 240, y: 399 },
+      registroCivil: { x: 47, y: 429 },
+    },
+    imagePosition: { x: 0, y: 0, scale: 1, rotate: 0 },
+  },
+  TO: {
+    textPositions: {
+      nome: { x: 197, y: 125 },
+      filiacao: { x: 198, y: 156 },
+      dataNascimento: { x: 198, y: 207 },
+      naturalidade: { x: 318, y: 210 },
+      assinaturaIdentificado: { x: 249, y: 271 },
+      cpf: { x: 66, y: 372 },
+      registroGeral: { x: 47, y: 400 },
+      local: { x: 151, y: 401 },
+      dataExpedicao: { x: 242, y: 399 },
+      registroCivil: { x: 47, y: 427 },
+    },
+    imagePosition: { x: 1, y: 1, scale: 1, rotate: 0 },
+  },
 };
 
-const RG_IMAGE_POSITION = { x: 1, y: 1, scale: 1, rotate: 0 };
 const RG_PHOTO_BOX = { left: 58, top: 134, width: 128, height: 170 };
 
 const RG_COMPACT_FIELDS = new Set(['registroCivil']);
@@ -423,6 +808,12 @@ const INK_COLOR = 'rgba(20, 20, 20, 0.92)';
 // pixel, sem precisar de blur manual (mesmo ajuste feito no client, ver
 // public/cnh-generator.js).
 async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
+  // Layout calibrado pro molde REALMENTE usado (moldeArquivo já veio resolvido
+  // por resolveRgMoldeArquivo — pode ser um UF sorteado, não o real da pessoa),
+  // com fallback pro de MG se por algum motivo vier um UF fora do mapa.
+  const { textPositions: RG_TEXT_POSITIONS, imagePosition: RG_IMAGE_POSITION } =
+    RG_LAYOUT_BY_UF[moldeArquivo] || RG_LAYOUT_BY_UF.MG;
+
   const draft = createCanvas(RG_CANVAS_W, RG_CANVAS_H);
   const ctx = draft.getContext('2d');
 
@@ -480,9 +871,15 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
         erode((stroke) => (stroke ? ctx.strokeText(line, pos.x, y) : ctx.fillText(line, pos.x, y)));
       });
     } else if (isSignature) {
-      const metrics = ctx.measureText(value);
-      const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.7;
+      // No node-canvas (Cairo), TextMetrics.actualBoundingBoxAscent NÃO mede o
+      // contorno real da tinta (como no navegador) — devolve sempre ≈fontSize,
+      // sem relação com o quanto a fonte cursiva "Bimbo Trial" realmente sobe
+      // acima da baseline. Usar esse valor (como GERADORCNH faz, calibrado só
+      // pro navegador) deixa a assinatura fora de posição aqui. Substituído por
+      // um multiplicador calibrado visualmente contra a referência do
+      // navegador (GERADORCNH, "salvar documento").
       const leading = fontSize * 0.12;
+      const ascent = fontSize * 1.3;
       ctx.font = `${fontWeight} ${fontSize + 5}px ${fontFamily}`;
       ctx.textBaseline = 'alphabetic';
       ctx.fillText(value, pos.x, pos.y + ascent + leading);

@@ -69,8 +69,59 @@ function saveDocumentoPlugin() {
   };
 }
 
+const UF_RE = /^[A-Z]{2}$/;
+
+function saveConfigPlugin() {
+  return {
+    name: "save-config",
+    configureServer(server) {
+      server.middlewares.use("/save-config", async (req, res) => {
+        if (req.method !== "POST") {
+          res.statusCode = 405;
+          res.end("Method Not Allowed");
+          return;
+        }
+
+        try {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const { documentType, uf, textPositions, imgPos, rgTextPositions, rgImgPos } = JSON.parse(
+            Buffer.concat(chunks).toString("utf-8"),
+          );
+
+          if (!UF_RE.test(String(uf))) {
+            res.statusCode = 400;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ success: false, error: "UF inválida" }));
+            return;
+          }
+
+          const isRg = documentType === "rg";
+          const dir = path.join(process.cwd(), "public", isRg ? "rgconfig" : "cnhconfig");
+          const file = path.join(dir, `config${uf}.js`);
+          const body = isRg
+            ? { uf, rgTextPositions, rgImgPos }
+            : { uf, textPositions, imgPos };
+
+          const source = `export default ${JSON.stringify(body, null, 2)};\n`;
+          await fs.mkdir(dir, { recursive: true });
+          await fs.writeFile(file, source);
+
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ success: true, file: `public/${isRg ? "rgconfig" : "cnhconfig"}/config${uf}.js` }));
+        } catch (error) {
+          console.error("Erro ao salvar config:", error);
+          res.statusCode = 500;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ success: false, error: "Erro ao salvar config" }));
+        }
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), saveDocumentoPlugin()],
+  plugins: [react(), saveDocumentoPlugin(), saveConfigPlugin()],
   server: {
     proxy: {
       "/api": {

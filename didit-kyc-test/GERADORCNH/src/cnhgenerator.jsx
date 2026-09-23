@@ -250,6 +250,7 @@ const CNHGenerator = () => {
   const [cpfInput, setCpfInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isSavingConfig, setIsSavingConfig] = useState(false);
 
   // "cnh" (padrão) ou "rg" — vira "rg" automaticamente quando a consulta não
   // retorna nenhum registro de CNH (array "cnh" vazio ou sem NUMERO_CNH).
@@ -274,37 +275,52 @@ const CNHGenerator = () => {
 
   const fileInputRef = useRef(null);
 
+  // Cada UF tem seu próprio arquivo de config (public/cnhconfig/config<UF>.js),
+  // escrito pelo botão "Salvar Config Estado" (endpoint /save-config no vite.config.js).
+  // Recarrega sempre que o estado selecionado muda — inclusive no mount, já que
+  // moldeArquivo já começa com um valor — pra puxar o config daquele estado
+  // específico em vez de um config.json global único.
   useEffect(() => {
-    const loadConfig = async () => {
+    const loadCnhConfig = async () => {
       try {
-        const response = await fetch("/config.json", { cache: "no-store" });
-        if (!response.ok) return;
-        const text = await response.text();
-        try {
-          const config = JSON.parse(text);
-          if (config.textPositions)
-            setTextPositions((current) => ({
-              ...current,
-              ...config.textPositions,
-            }));
-          if (config.imgPos)
-            setImgPos((current) => ({ ...current, ...config.imgPos }));
-          if (config.rgTextPositions)
-            setRgTextPositions((current) => ({
-              ...current,
-              ...config.rgTextPositions,
-            }));
-          if (config.rgImgPos)
-            setRgImgPos((current) => ({ ...current, ...config.rgImgPos }));
-        } catch (e) {
-          console.warn("config.json não é um JSON válido");
-        }
+        const mod = await import(
+          /* @vite-ignore */ `/cnhconfig/config${moldeArquivo}.js?t=${Date.now()}`
+        );
+        const config = mod.default;
+        if (config?.textPositions)
+          setTextPositions((current) => ({
+            ...current,
+            ...config.textPositions,
+          }));
+        if (config?.imgPos)
+          setImgPos((current) => ({ ...current, ...config.imgPos }));
       } catch (error) {
-        console.warn("Erro ao carregar config.json:", error);
+        console.warn(`Erro ao carregar config da CNH (${moldeArquivo}):`, error);
       }
     };
-    loadConfig();
-  }, []);
+    loadCnhConfig();
+  }, [moldeArquivo]);
+
+  useEffect(() => {
+    const loadRgConfig = async () => {
+      try {
+        const mod = await import(
+          /* @vite-ignore */ `/rgconfig/config${rgMoldeArquivo}.js?t=${Date.now()}`
+        );
+        const config = mod.default;
+        if (config?.rgTextPositions)
+          setRgTextPositions((current) => ({
+            ...current,
+            ...config.rgTextPositions,
+          }));
+        if (config?.rgImgPos)
+          setRgImgPos((current) => ({ ...current, ...config.rgImgPos }));
+      } catch (error) {
+        console.warn(`Erro ao carregar config do RG (${rgMoldeArquivo}):`, error);
+      }
+    };
+    loadRgConfig();
+  }, [rgMoldeArquivo]);
 
   const generateRandomRG = () => {
     const num = Math.floor(Math.random() * 10000000)
@@ -453,18 +469,31 @@ const CNHGenerator = () => {
     }
   };
 
-  const savePositions = () => {
-    const config = { textPositions, imgPos, rgTextPositions, rgImgPos };
-    const json = JSON.stringify(config, null, 2);
-    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "config.json";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+  const savePositions = async () => {
+    if (isSavingConfig) return;
+    setIsSavingConfig(true);
+    try {
+      const isRg = documentType === "rg";
+      const uf = isRg ? rgMoldeArquivo : moldeArquivo;
+      const body = isRg
+        ? { documentType, uf, rgTextPositions, rgImgPos }
+        : { documentType, uf, textPositions, imgPos };
+
+      const response = await fetch("/save-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json();
+
+      if (!result.success) throw new Error(result.error || "Falha ao salvar config");
+      alert(`Config de ${uf} salva em ${result.file}`);
+    } catch (error) {
+      console.error("Erro ao salvar config do estado:", error);
+      alert("Erro ao salvar a config do estado. Veja o console para detalhes.");
+    } finally {
+      setIsSavingConfig(false);
+    }
   };
 
   const handleImageUpload = (event) => {
@@ -955,9 +984,21 @@ const CNHGenerator = () => {
                 <span className="text-[10px] font-bold uppercase text-zinc-500">
                   Molde (UF)
                 </span>
-                <span className="text-xs font-bold text-blue-400">
-                  {documentType === "rg" ? rgMoldeArquivo : moldeArquivo}
-                </span>
+                <select
+                  value={documentType === "rg" ? rgMoldeArquivo : moldeArquivo}
+                  onChange={(e) =>
+                    documentType === "rg"
+                      ? setRgMoldeArquivo(e.target.value)
+                      : setMoldeArquivo(e.target.value)
+                  }
+                  className="rounded bg-transparent text-xs font-bold text-blue-400 outline-none"
+                >
+                  {(documentType === "rg" ? RG_MOLDES_LIST : MOLDES_LIST).map((uf) => (
+                    <option key={uf} value={uf} className="bg-black text-white">
+                      {uf}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-black p-1">
                 <button
@@ -988,9 +1029,10 @@ const CNHGenerator = () => {
               <button
                 type="button"
                 onClick={savePositions}
-                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold uppercase text-white transition-all hover:bg-emerald-500"
+                disabled={isSavingConfig}
+                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold uppercase text-white transition-all hover:bg-emerald-500 disabled:opacity-50"
               >
-                <Save size={14} /> Config
+                <Save size={14} /> {isSavingConfig ? "Salvando..." : "Salvar Config Estado"}
               </button>
               <input
                 ref={fileInputRef}
