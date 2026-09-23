@@ -106,7 +106,7 @@ const RG_WRAP_MAX_PX = { nome: 340, filiacao: 175 };
 // "naturalidade" menor (linha "DATA DE NASCIMENTO / NATURALIDADE" também é
 // apertada, e o valor deixou de incluir a UF, então nem precisava do tamanho
 // grande padrão).
-const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9 };
+const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9, dataNascimento: 10 };
 
 const FONT_STACKS = {
   texto: '"Courier New OS", "Courier New", monospace',

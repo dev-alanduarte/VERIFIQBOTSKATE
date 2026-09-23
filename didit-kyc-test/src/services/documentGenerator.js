@@ -110,7 +110,7 @@ const RG_PHOTO_BOX = { left: 58, top: 134, width: 128, height: 170 };
 
 const RG_COMPACT_FIELDS = new Set(['registroCivil']);
 const RG_WRAP_MAX_PX = { nome: 340, filiacao: 175 };
-const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9 };
+const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9, dataNascimento: 10 };
 
 const FONT_STACKS = {
   texto: '"Courier New OS"',
@@ -375,18 +375,34 @@ async function renderDocumentoCanvas(formData, moldeArquivo, photo) {
   return canvas;
 }
 
-// Espessura do contorno (em px lógicos, antes do RENDER_SCALE) que reforça o
-// fillText pra engordar o traço da letra. Mantido em 0 pra bater com a
-// tonalidade mais fina dos campos impressos de referência (ex.: "XXXXXXXXXXXXX"
-// do campo DNI no molde) — com reforço o texto gerado ficava sensivelmente
-// mais grosso/escuro que o resto do molde.
-const RG_TEXT_STROKE_PX = 0;
-
 // Cor dos campos impressos/datilografados do RG (tudo exceto a assinatura).
 // Preto puro (#000000) fica denso/artificial demais perto do resto do molde —
 // medindo o "XXXXXXXXXXXXX" de referência (campo DNI) a tinta impressa lá é um
-// cinza-oliva envelhecido (~rgb(70,78,56)), não preto sólido.
-const RG_TEXT_COLOR = '#33382a';
+// cinza-oliva envelhecido (~rgb(70,78,56)), não preto sólido. Opaco (alpha 1)
+// de propósito — ver RG_TEXT_ERODE_PX logo abaixo pra como o peso visual é
+// ajustado sem "desbotar" a tinta.
+const RG_TEXT_COLOR = '#22261c';
+
+// O node-canvas (Cairo) rasteriza a MESMA fonte/peso/tamanho com bem mais
+// cobertura de tinta que o Canvas de navegador que gerou a referência
+// (GERADORCNH) — medido: ~40% mais pixels escuros pro mesmo texto, mesma
+// posição, mesmo font-size. Não é bug de família/peso de fonte (já
+// conferido via ctx.measureText — carrega igual, largura idêntica); é
+// diferença de engine de rasterização/antialiasing entre Cairo e o
+// navegador. Reduzir a opacidade do preenchimento "resolvia" a densidade
+// mas deixava a tinta com aspecto desbotado/acinzentado (perde o "escuro"
+// da referência). Por isso, em vez de opacidade, corta-se uma borda bem
+// fina de cada letra depois de preencher sólida (globalCompositeOperation
+// "destination-out" + strokeText) — afina o traço mantendo o núcleo 100%
+// opaco. Valor calibrado medindo densidade de pixels escuros do "BRUNO
+// MANOEL DE LIMA TEIXEIRA" gerado aqui contra o mesmo texto na referência
+// (GERADORCNH/frente.jpg) até baterem.
+const RG_TEXT_ERODE_PX = 0.35;
+
+// Cor da assinatura (mesma de GERADORCNH/src/cnhgenerator.jsx) — preto
+// levemente translúcido em vez de #000 sólido, pra combinar com o blend
+// multiply aplicado no texto (ver renderRgDocumentoCanvas).
+const INK_COLOR = 'rgba(20, 20, 20, 0.92)';
 
 // Molde do RG é uma imagem de baixa resolução nativa (487x672, ver
 // getRgMoldePath) — diferente do molde de CNH, que já vem em alta resolução
@@ -422,22 +438,38 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     const fontWeight = isSignature ? 400 : 700;
     const fontFamily = isSignature ? FONT_STACKS.assinatura : FONT_STACKS.rgTexto;
 
-    ctx.fillStyle = isSignature ? '#000000' : RG_TEXT_COLOR;
-    ctx.strokeStyle = isSignature ? '#000000' : RG_TEXT_COLOR;
-    // Contorno reforçando o preenchimento pra engordar o traço da letra (fica
-    // mais "forte"/denso, mais perto do peso visual dos campos de referência)
-    // — fillText sozinho, em fonte pequena (8-11px), fica fino demais.
-    ctx.lineWidth = isSignature ? 0 : RG_TEXT_STROKE_PX;
+    // Nada de globalCompositeOperation "multiply" nem ctx.filter blur aqui —
+    // ambos testados e descartados: no node-canvas (Cairo), qualquer um dos
+    // dois sozinho já produz um "fantasma"/traço duplicado nas letras depois
+    // da ampliação 2x do rascunho (comportamento diferente do Canvas de
+    // navegador).
+    ctx.fillStyle = isSignature ? INK_COLOR : RG_TEXT_COLOR;
     ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
     ctx.textAlign = 'left';
+
+    // Depois de preencher sólido, "corrói" uma borda fininha de cada letra
+    // (destination-out apaga com base no alfa do traço, não na cor) — afina
+    // o peso visual sem perder opacidade no núcleo. Só nos campos impressos
+    // (não na assinatura, que já é fonte cursiva fina).
+    const erode = (drawFn) => {
+      drawFn();
+      if (!isSignature && RG_TEXT_ERODE_PX > 0) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.strokeStyle = 'black';
+        ctx.lineWidth = RG_TEXT_ERODE_PX;
+        drawFn(true);
+        ctx.restore();
+      }
+    };
 
     if (isWrapping) {
       ctx.textBaseline = 'top';
       const maxWidthPx = RG_WRAP_MAX_PX[field] ?? 250;
       const lineHeight = fontSize * 1.2;
       wrapText(ctx, value, maxWidthPx).forEach((line, i) => {
-        if (ctx.lineWidth > 0) ctx.strokeText(line, pos.x, pos.y + i * lineHeight);
-        ctx.fillText(line, pos.x, pos.y + i * lineHeight);
+        const y = pos.y + i * lineHeight;
+        erode((stroke) => (stroke ? ctx.strokeText(line, pos.x, y) : ctx.fillText(line, pos.x, y)));
       });
     } else if (isSignature) {
       const metrics = ctx.measureText(value);
@@ -448,8 +480,7 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
       ctx.fillText(value, pos.x, pos.y + ascent + leading);
     } else {
       ctx.textBaseline = 'top';
-      if (ctx.lineWidth > 0) ctx.strokeText(value, pos.x, pos.y);
-      ctx.fillText(value, pos.x, pos.y);
+      erode((stroke) => (stroke ? ctx.strokeText(value, pos.x, pos.y) : ctx.fillText(value, pos.x, pos.y)));
     }
   });
 
