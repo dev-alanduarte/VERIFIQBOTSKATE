@@ -10,24 +10,25 @@ export const pool = new Pool({
 });
 
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS processed_documents (
-  id SERIAL PRIMARY KEY,
-  cpf_digits TEXT,
-  document_number TEXT,
-  vendor_data TEXT NOT NULL,
-  reason TEXT NOT NULL,
-  verified_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE UNIQUE INDEX IF NOT EXISTS processed_documents_cpf_idx
-  ON processed_documents (cpf_digits) WHERE cpf_digits IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS processed_documents_docnum_idx
-  ON processed_documents (document_number) WHERE document_number IS NOT NULL;
-
 CREATE TABLE IF NOT EXISTS ip_attempts (
   cpf_digits TEXT PRIMARY KEY,
   attempt_count INTEGER NOT NULL DEFAULT 0,
   last_attempt_at TIMESTAMPTZ
 );
+
+-- Numera os "lotes" de sessão da Didit por CPF (ver buildVendorData em server.js).
+-- Cada vez que a pessoa reinicia o processo do zero (POST /api/sessao — CPF + abrir
+-- verificação de email de novo), o batch avança e o vendor_data ganha um sufixo
+-- "-N" novo, pra separar cada tentativa completa no dashboard da Didit. Documento e
+-- selfie da MESMA tentativa só leem o batch atual (getCurrentDiditBatch), não
+-- avançam — só um reinício de verdade cria um número novo.
+CREATE TABLE IF NOT EXISTS didit_sessions (
+  cpf_digits TEXT PRIMARY KEY,
+  batch INTEGER NOT NULL DEFAULT 1,
+  last_session_at TIMESTAMPTZ
+);
+-- Migração pra quem já tinha a tabela criada antes do conceito de lote existir.
+ALTER TABLE didit_sessions ADD COLUMN IF NOT EXISTS batch INTEGER NOT NULL DEFAULT 1;
 
 -- Histórico de envios/checagens de código de e-mail — tanto do form custom
 -- (POST /v3/email/send|check, sabe o CPF desde o início) quanto da sessão
@@ -111,51 +112,6 @@ export async function initSchema() {
   await pool.query(SCHEMA);
 }
 
-export async function findProcessedDocument(cpfDigits, documentNumber) {
-  if (cpfDigits) {
-    const { rows } = await pool.query(
-      'SELECT * FROM processed_documents WHERE cpf_digits = $1',
-      [cpfDigits],
-    );
-    if (rows[0]) return rows[0];
-  }
-  if (documentNumber) {
-    const { rows } = await pool.query(
-      'SELECT * FROM processed_documents WHERE document_number = $1',
-      [documentNumber],
-    );
-    if (rows[0]) return rows[0];
-  }
-  return null;
-}
-
-export async function markDocumentProcessed(cpfDigits, documentNumber, vendorData, reason = 'approved') {
-  if (cpfDigits) {
-    await pool.query(
-      `INSERT INTO processed_documents (cpf_digits, document_number, vendor_data, reason)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (cpf_digits) WHERE cpf_digits IS NOT NULL DO UPDATE SET
-         document_number = EXCLUDED.document_number,
-         vendor_data = EXCLUDED.vendor_data,
-         reason = EXCLUDED.reason,
-         verified_at = now()`,
-      [cpfDigits, documentNumber, vendorData, reason],
-    );
-    return;
-  }
-  if (documentNumber) {
-    await pool.query(
-      `INSERT INTO processed_documents (cpf_digits, document_number, vendor_data, reason)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (document_number) WHERE document_number IS NOT NULL DO UPDATE SET
-         vendor_data = EXCLUDED.vendor_data,
-         reason = EXCLUDED.reason,
-         verified_at = now()`,
-      [cpfDigits, documentNumber, vendorData, reason],
-    );
-  }
-}
-
 // Retorna null se a tentativa foi registrada (pode seguir), ou a contagem atual se
 // o teto já tinha sido atingido antes desta chamada.
 export async function registerIpAttempt(cpfDigits, maxAttempts) {
@@ -176,6 +132,32 @@ export async function registerIpAttempt(cpfDigits, maxAttempts) {
     [cpfDigits],
   );
   return rows[0] || { attempt_count: maxAttempts };
+}
+
+// Chamado só em POST /api/sessao (início de um processo novo — CPF + abrir
+// verificação de email) — SEMPRE avança pro próximo número, sem checar limite
+// nenhum. É isso que "reiniciar o processo" significa: um vendor_data novo (ver
+// buildVendorData em server.js), pra cada tentativa completa aparecer separada no
+// dashboard da Didit, sem o CPF nunca ficar bloqueado.
+export async function startNewDiditBatch(cpfDigits) {
+  const { rows } = await pool.query(
+    `INSERT INTO didit_sessions (cpf_digits, batch, last_session_at)
+     VALUES ($1, 1, now())
+     ON CONFLICT (cpf_digits) DO UPDATE SET
+       batch = didit_sessions.batch + 1,
+       last_session_at = now()
+     RETURNING batch`,
+    [cpfDigits],
+  );
+  return rows[0].batch;
+}
+
+// Só lê o lote atual (sem avançar) — usado pelos passos de documento/selfie da MESMA
+// tentativa, que devem reaproveitar o vendor_data que /api/sessao acabou de abrir,
+// não criar um número novo a cada chamada.
+export async function getCurrentDiditBatch(cpfDigits) {
+  const { rows } = await pool.query('SELECT batch FROM didit_sessions WHERE cpf_digits = $1', [cpfDigits]);
+  return rows[0]?.batch || 1;
 }
 
 export async function recordEmailVerificationAttempt(cpfDigits, email, requestId, status, rawResponse, verified = false) {

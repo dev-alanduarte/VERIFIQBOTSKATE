@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  initSchema, findProcessedDocument, markDocumentProcessed, registerIpAttempt,
+  initSchema, registerIpAttempt, startNewDiditBatch, getCurrentDiditBatch,
   recordCpfConsulta, recordVerificationStep, recordVerificationFile,
   getLatestVerificationFile, getFullBundle, listApiTokens,
   recordEmailVerificationAttempt, findVerifiedEmail, findRecentCpfConsulta,
@@ -102,9 +102,86 @@ function slugify(value) {
     .replace(/(^-|-$)/g, '');
 }
 
-function buildVendorData(nome, cpfDigits) {
+// `batch` (ver startNewDiditBatch em src/db.js) numera cada "processo" completo
+// reiniciado do zero pro mesmo CPF — 1 é o vendor_data "normal" (sem sufixo), 2+
+// ganha "-N". O CPF nunca fica travado: cada reinício simplesmente usa outro número.
+function buildVendorData(nome, cpfDigits, batch = 1) {
   const slug = slugify(nome) || 'sem-nome';
-  return cpfDigits ? `${slug}-${cpfDigits}` : slug;
+  if (!cpfDigits) return slug;
+  return batch > 1 ? `${slug}-${cpfDigits}-${batch}` : `${slug}-${cpfDigits}`;
+}
+
+// vendor_data sempre termina em "-<cpf>" ou "-<cpf>-<lote>" (ver buildVendorData
+// acima) — extrai o CPF pra reconhecer "é a mesma pessoa" entre lotes diferentes,
+// em vez de exigir vendor_data IDÊNTICO (que muda quando o lote avança). Usado nas
+// checagens de duplicidade de rosto/documento, pra não achar que um reenvio
+// legítimo do mesmo CPF (só que no lote seguinte) é uma conta fraudulenta diferente.
+function vendorDataCpf(vendorDataStr) {
+  const match = /-(\d{11})(?:-\d+)?$/.exec(vendorDataStr || '');
+  return match ? match[1] : null;
+}
+
+function isoDateToBr(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : undefined;
+}
+
+// Molda o `basic_data` da Legitimuz no mesmo formato que buildDocumentData() espera
+// da NomadPay (ver src/services/documentGenerator.js) — só com o que a Legitimuz
+// realmente tem (nome, mãe, nascimento). RG, endereço e CNH ficam de fora de
+// propósito: sem dado confiável pra eles, buildDocumentData já sorteia valores
+// aleatórios sozinho (mesmo comportamento de quando a NomadPay não tem esses campos).
+function buildNomadShapeFromLegitimuz(cpfDigits, legitimuzData) {
+  const basic = legitimuzData?.basic_data || {};
+  return {
+    success: true,
+    fromLegitimuzFallback: true,
+    data: {
+      pessoa: {
+        dados: {
+          NOME: basic.name || undefined,
+          NOME_MAE: basic.name_mother || undefined,
+          NASC: isoDateToBr(basic.birthdate),
+          CPF: cpfDigits,
+        },
+      },
+    },
+  };
+}
+
+// Consulta o CPF na NomadPay e, só quando ela falha TECNICAMENTE (timeout, 5xx —
+// não quando o CPF genuinamente não existe na base dela), tenta a Legitimuz como
+// fonte alternativa antes de desistir. Centraliza essa regra (e a persistência das
+// duas consultas) pra não duplicar em /api/cpf e /api/verificacao.
+async function resolveCpfData(cpfDigits) {
+  const nomadResult = await lookupCpfNomadPay(cpfDigits);
+  recordCpfConsulta(cpfDigits, 'nomadpay', nomadResult.found, nomadResult.found ? nomadResult.data : nomadResult.raw)
+    .catch((error) => console.error('Falha ao registrar consulta de CPF (nomadpay):', error.message));
+
+  if (nomadResult.found || !nomadResult.technicalError || !process.env.LEGITIMUZ_API_KEY) {
+    return { nomadResult, legitimuzResult: null };
+  }
+
+  let legitimuzResult;
+  try {
+    legitimuzResult = await checkCpfLegitimuz(cpfDigits);
+  } catch (error) {
+    console.error('Falha ao consultar Legitimuz como fallback da NomadPay:', error.message);
+    return { nomadResult, legitimuzResult: null };
+  }
+
+  recordCpfConsulta(cpfDigits, 'legitimuz', legitimuzResult.found, legitimuzResult.found ? legitimuzResult.data : legitimuzResult.raw)
+    .catch((error) => console.error('Falha ao registrar consulta de CPF (legitimuz):', error.message));
+
+  if (!legitimuzResult.found) {
+    return { nomadResult, legitimuzResult };
+  }
+
+  const fallbackData = buildNomadShapeFromLegitimuz(cpfDigits, legitimuzResult.data);
+  return {
+    nomadResult: { found: true, status: 200, data: fallbackData, fromLegitimuzFallback: true },
+    legitimuzResult,
+  };
 }
 
 function diditHeaders(extra = {}) {
@@ -119,6 +196,25 @@ function appendMetadata(form, nome) {
   if (nome) form.append('metadata', JSON.stringify({ nome }));
 }
 
+// Só pra downloads simples (GET, sem efeito colateral — ex.: baixar o retrato do
+// S3 da Didit) — NÃO usar pra chamadas que criam sessão na Didit (id-verification,
+// passive-liveness, face-match), essas não são seguras de repetir sem mais cuidado
+// e já custaram a sessão na primeira tentativa mesmo se a chamada em si falhar.
+async function fetchWithRetry(url, attempts = 3, delayMs = 800) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return response;
+      lastError = new Error(`HTTP ${response.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  throw lastError;
+}
+
 async function parseDiditResponse(response) {
   const text = await response.text();
   let body;
@@ -130,6 +226,25 @@ async function parseDiditResponse(response) {
     throw error;
   }
   return body;
+}
+
+// O aviso de duplicidade do id-verification (ver performDocumentVerification) só
+// diz "esse rosto já apareceu na sessão X" — não diz se X é a MESMA conta (a
+// própria pessoa reenviando o documento) ou uma conta diferente (fraude de
+// verdade). GET /session/:id/decision/ funciona pra qualquer sessão da Didit, não
+// só as hospedadas — usamos aqui só pra descobrir o vendor_data de X. Falha ou
+// vendor_data ausente → null, e quem chama trata como "não deu pra confirmar",
+// bloqueando por segurança (mesma postura conservadora de antes).
+async function fetchDiditSessionVendorData(sessionId) {
+  try {
+    const response = await fetch(`${diditBase}/session/${sessionId}/decision/`, { headers: diditHeaders() });
+    if (!response.ok) return null;
+    const decision = await response.json();
+    return decision.vendor_data || null;
+  } catch (error) {
+    console.error('Falha ao consultar vendor_data da sessão duplicada:', error.message);
+    return null;
+  }
 }
 
 // Em produção (atrás de um proxy reverso — nginx, Cloudflare etc.) o IP real do
@@ -209,7 +324,14 @@ async function performIpCheck(req, { nome, cpfDigits }) {
   return { blocked: false, httpStatus: 200, vendorData, ipAddress, body: { vendorData, ipAddress, result } };
 }
 
-async function performDocumentVerification({ cpfDigits, documentNumber, nome, vendorData, front, back, identidade }) {
+async function performDocumentVerification({ cpfDigits, nome, front, back, identidade }) {
+  // Usa o lote ATUAL do CPF (resolvido por POST /api/sessao no início do processo)
+  // — não avança um novo aqui. Só reiniciar o processo do zero (novo /api/sessao)
+  // cria um vendor_data novo; reenviar documento dentro do mesmo processo continua
+  // no mesmo lote/vendor_data, que vale também pra selfie logo em seguida.
+  const batch = cpfDigits ? await getCurrentDiditBatch(cpfDigits) : 1;
+  const vendorData = buildVendorData(nome, cpfDigits, batch);
+
   // Guarda o que foi enviado (documento gerado/enviado frente/verso) já aqui, antes
   // de qualquer bloqueio — "tudo que foi enviado" precisa ficar recuperável mesmo
   // que o resto do fluxo pare, e reaproveitável depois via /api/arquivos.
@@ -220,24 +342,6 @@ async function performDocumentVerification({ cpfDigits, documentNumber, nome, ve
     recordVerificationFile(cpfDigits, vendorData, 'document_back', back.mimetype, back.buffer).catch((error) => {
       console.error('Falha ao registrar arquivo (document_back):', error.message);
     });
-  }
-
-  // Bloqueia ANTES de chamar a Didit — o objetivo é justamente não pagar de novo
-  // por um CPF/documento que já foi verificado com sucesso antes.
-  const alreadyProcessed = await findProcessedDocument(cpfDigits, documentNumber);
-  if (alreadyProcessed) {
-    const wasDuplicateBlock = alreadyProcessed.reason === 'blocked_duplicate_user';
-    return {
-      blocked: true, httpStatus: 409,
-      body: {
-        status: 'blocked',
-        reason: wasDuplicateBlock ? 'POSSIBLE_DUPLICATED_USER' : 'DOCUMENT_ALREADY_SUBMITTED',
-        message: wasDuplicateBlock
-          ? 'Este CPF/documento já havia sido bloqueado antes por suspeita de duplicidade (rosto de outra sessão).'
-          : 'Este CPF/documento já foi verificado anteriormente. Bloqueado para não gerar uma nova cobrança.',
-        verifiedAt: alreadyProcessed.verified_at,
-      },
-    };
   }
 
   const form = new FormData();
@@ -268,54 +372,60 @@ async function performDocumentVerification({ cpfDigits, documentNumber, nome, ve
   // A Didit pode devolver status "Approved" mesmo alertando que esse rosto já
   // apareceu numa OUTRA sessão de documento (id-verification tem seu próprio aviso
   // de duplicidade, separado do Face Search da selfie). Não confiamos só no status.
+  // O CPF não é bloqueado por isso — só devolve o erro dessa chamada.
+  //
+  // Esse aviso não sabe se a "outra sessão" é do MESMO CPF (a própria pessoa
+  // reenviando o documento — inclusive num lote/vendor_data diferente, uma nova
+  // tentativa legítima) ou de um CPF diferente (fraude de verdade) — só aponta o
+  // session_id. Confirma consultando o vendor_data dessa sessão e comparando o CPF
+  // embutido nele (vendorDataCpf): mesmo CPF não bloqueia AQUI (o documento pode ser
+  // regerado à vontade em qualquer lote) — quem trava a repetição de verdade é a
+  // selfie logo depois (evaluateFaceDuplicate, que já não dá esse desconto pro
+  // mesmo CPF). CPF diferente aqui no documento, ou não deu pra confirmar, bloqueia
+  // por segurança.
   const duplicateWarning = (idVerification.warnings || []).find(
     (warning) => warning.risk === 'POSSIBLE_DUPLICATED_USER',
   );
   if (duplicateWarning) {
-    // Não persiste bloqueio no CPF aqui (sem markDocumentProcessed) — é comum a Didit
-    // acusar duplicidade por causa da FOTO enviada (ex.: mesma selfie reaproveitada),
-    // não por fraude real. Bloquear o CPF permanentemente impediria o usuário de
-    // corrigir isso reenviando um novo documento/foto (mesmo tratamento dado à
-    // duplicidade de rosto do Face Search, em performSelfieVerification).
-    return {
-      blocked: true, httpStatus: 409,
-      body: {
-        status: 'blocked',
-        reason: 'POSSIBLE_DUPLICATED_USER',
-        message: 'Foi encontrado um documento com o mesmo rosto em outra sessão. Envie novamente o upload com outra imagem.',
-        vendorData,
-        result,
-      },
-    };
+    const duplicatedSessionId = duplicateWarning.additional_data?.duplicated_session_id;
+    const duplicatedVendorData = duplicatedSessionId ? await fetchDiditSessionVendorData(duplicatedSessionId) : null;
+    if (vendorDataCpf(duplicatedVendorData) !== cpfDigits) {
+      return {
+        blocked: true, httpStatus: 409,
+        body: { error: 'Foi encontrado um documento com o mesmo rosto em outra sessão.' },
+      };
+    }
   }
 
   const portraitUrl = idVerification.portrait_image;
   if (!portraitUrl) {
     return { blocked: true, httpStatus: 422, body: { error: 'A Didit não extraiu um retrato do documento.', result } };
   }
-  const portraitResponse = await fetch(portraitUrl);
-  if (!portraitResponse.ok) throw new Error('Não foi possível baixar o retrato temporário retornado pela Didit.');
+  let portraitResponse;
+  try {
+    portraitResponse = await fetchWithRetry(portraitUrl);
+  } catch (error) {
+    throw new Error(`Não foi possível baixar o retrato temporário retornado pela Didit: ${error.message}`);
+  }
   const portrait = Buffer.from(await portraitResponse.arrayBuffer());
   recordVerificationFile(cpfDigits, vendorData, 'document_portrait', 'image/jpeg', portrait).catch((error) => {
     console.error('Falha ao registrar arquivo (document_portrait):', error.message);
   });
 
-  if (idVerification.status === 'Approved') {
-    await markDocumentProcessed(cpfDigits, documentNumber, vendorData, 'approved');
-  }
-
   return {
-    blocked: false, httpStatus: 200, idVerification, result, portrait,
+    blocked: false, httpStatus: 200, idVerification, result, portrait, vendorData,
     body: { vendorData, tipo: idVerification.document_type, nome: idVerification.full_name || nome, result },
   };
 }
 
 // Avalia os matches do Face Search e aplica a política de duplicidade facial.
-// Ignora correspondências da própria conta (match.vendor_data === currentUserId) —
-// uma nova verificação da mesma conta deve continuar permitida. Considera apenas
-// correspondências de OUTRA conta com sessão aprovada (e não allowlisted) para as
+// Ignora só a correspondência do MESMO vendor_data (a própria sessão/lote atual) —
+// qualquer outro lote do mesmo CPF (vendor_data com sufixo "-N" diferente, ver
+// buildVendorData) já conta como duplicidade: só a primeira verificação daquele
+// rosto passa limpo, uma nova tentativa depois (mesmo sendo o mesmo CPF) é
+// bloqueada aqui, na selfie. Considera sessão aprovada (e não allowlisted) para as
 // faixas de similaridade; o blocklist, por outro lado, vale para qualquer match.
-function evaluateFaceDuplicate(matches, currentUserId) {
+function evaluateFaceDuplicate(matches, currentVendorData) {
   const safeMatches = Array.isArray(matches) ? matches : [];
 
   const blocklistedMatch = safeMatches.find((match) => match.is_blocklisted === true);
@@ -323,7 +433,7 @@ function evaluateFaceDuplicate(matches, currentUserId) {
   const otherAccountMatches = safeMatches.filter((match) => {
     return (
       match.vendor_data &&
-      match.vendor_data !== currentUserId &&
+      match.vendor_data !== currentVendorData &&
       match.status === 'Approved' &&
       match.is_allowlisted !== true
     );
@@ -365,6 +475,10 @@ async function performSelfieVerification({
       body: { vendorData, ...extra, ...(resumoCompleto ? { resumoCompleto } : {}) },
     };
   };
+
+  // O lote/vendor_data já foi resolvido lá no performDocumentVerification dessa
+  // mesma tentativa (ou lido do lote atual do CPF, ver /api/selfie) — passive-liveness
+  // e face-match abaixo reaproveitam o MESMO vendor_data, sem reservar de novo.
 
   const selfieBlob = new Blob([selfieBuffer], { type: selfieMimetype });
   const filename = selfieOriginalname || 'selfie.jpg';
@@ -412,19 +526,12 @@ async function performSelfieVerification({
   );
 
   if (blocklistedMatch || blockedDuplicate) {
-    // Assim como no aviso de duplicidade do documento (performDocumentVerification),
-    // não persistimos bloqueio nenhum no CPF por causa disso — o Face Search pode
-    // acusar duplicidade pela FOTO específica enviada (ex.: mesma selfie reaproveitada
-    // em outra conta de teste), então a resposta certa é pedir uma nova foto, não
-    // barrar a conta de vez. Se o rosto for realmente o mesmo, uma nova foto dele
-    // vai continuar batendo aqui — o retry não "escapa" de uma duplicidade real.
-    return finalize(409, 'duplicate_face_retry', {
-      status: 'retry_required',
-      reason: 'FACE_ALREADY_USED_BY_ANOTHER_ACCOUNT',
-      message: 'Este rosto já está associado a outra conta (foto duplicada). Envie novamente o upload com outra imagem.',
-      liveness,
-      faceSearch,
+    // O CPF não é bloqueado por isso — só devolve o erro dessa chamada (sem pedir
+    // reenvio de foto nem impedir tentativas futuras).
+    recordVerificationStep(cpfDigits, vendorData, 'selfie', 'duplicate_face', { liveness, faceSearch }).catch((error) => {
+      console.error('Falha ao registrar etapa de verificação (selfie):', error.message);
     });
+    return { httpStatus: 409, body: { error: 'Este rosto já está associado a outra conta (foto duplicada).' } };
   }
 
   if (reviewDuplicate) {
@@ -465,20 +572,18 @@ app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, nex
     const cpfDigits = parseCpfParam(req, res);
     if (!cpfDigits) return;
 
-    const result = await lookupCpfNomadPay(cpfDigits);
-    recordCpfConsulta(cpfDigits, 'nomadpay', result.found, result.found ? result.data : result.raw).catch((error) => {
-      console.error('Falha ao registrar consulta de CPF (nomadpay):', error.message);
-    });
+    const { nomadResult: result, legitimuzResult: fallbackLegitimuzResult } = await resolveCpfData(cpfDigits);
 
     if (!result.found) return res.status(404).json({ success: false, message: result.message });
 
     // Gate de compliance: PEP ou óbito (NomadPay e/ou Legitimuz) bloqueia a geração
     // do documento — não adianta gerar CNH/RG pra um CPF que não pode ser verificado.
-    const compliance = await evaluateCpfCompliance(cpfDigits, result.data);
+    const compliance = await evaluateCpfCompliance(cpfDigits, result.data, { legitimuzResult: fallbackLegitimuzResult });
 
-    // A checagem já pagou por essa consulta à Legitimuz — persiste pra aparecer na
+    // Se a Legitimuz já não tinha sido consultada pelo fallback acima, essa é uma
+    // chamada nova (feita dentro de evaluateCpfCompliance) — persiste pra aparecer na
     // consulta completa (getFullBundle) depois, em vez de descartar o resultado.
-    if (compliance.legitimuzResult) {
+    if (!fallbackLegitimuzResult && compliance.legitimuzResult) {
       const lr = compliance.legitimuzResult;
       recordCpfConsulta(cpfDigits, 'legitimuz', lr.found, lr.found ? lr.data : lr.raw).catch((error) => {
         console.error('Falha ao registrar consulta de CPF (legitimuz):', error.message);
@@ -621,7 +726,13 @@ app.post('/api/sessao', requireBearerToken, requireApiKey, sessaoRateLimit, asyn
       (nomadConsulta?.found && nomadConsulta.data?.data?.pessoa?.dados?.NOME) ||
       (legitimuzConsulta?.found && legitimuzConsulta.data?.basic_data?.name) ||
       undefined;
-    const vendorData = buildVendorData(nome, cpfDigits);
+    // Aqui é o "início do processo" pro usuário (CPF já consultado, abrindo a
+    // verificação de email) — SEMPRE avança pro próximo lote/vendor_data (sufixo
+    // "-N", ver buildVendorData), mesmo que o anterior não tenha sido usado até o
+    // fim. performDocumentVerification/performSelfieVerification dessa mesma
+    // tentativa só LEEM esse lote (getCurrentDiditBatch), não criam um novo.
+    const batch = await startNewDiditBatch(cpfDigits);
+    const vendorData = buildVendorData(nome, cpfDigits, batch);
 
     const response = await fetch(`${diditBase}/session/`, {
       method: 'POST',
@@ -680,15 +791,14 @@ app.post(
       if (!front) return res.status(400).json({ error: 'A frente é obrigatória.' });
 
       const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '') || undefined;
-      // Número do documento (RG da CNH ou "registroGeral" do RG — o cliente já
-      // manda o que for aplicável em documentNumber).
-      const documentNumber = String(req.body.documentNumber || '').trim() || undefined;
       const nome = String(req.body.nome || '').trim() || undefined;
-      const vendorData = buildVendorData(nome, cpfDigits);
 
-      const outcome = await performDocumentVerification({ cpfDigits, documentNumber, nome, vendorData, front, back });
+      // performDocumentVerification resolve o vendor_data (com o lote certo) e
+      // devolve em outcome.vendorData — /api/selfie (endpoint seguinte) reaproveita
+      // esse mesmo lote via getCurrentDiditBatch, não recalcula um novo.
+      const outcome = await performDocumentVerification({ cpfDigits, nome, front, back });
       if (!outcome.blocked) {
-        sessions.set(vendorData, { portrait: outcome.portrait, nome, createdAt: Date.now() });
+        sessions.set(outcome.vendorData, { portrait: outcome.portrait, nome, createdAt: Date.now() });
       }
       res.status(outcome.httpStatus).json(outcome.body);
     } catch (error) { next(error); }
@@ -700,7 +810,10 @@ app.post('/api/selfie', requireBearerToken, requireApiKey, upload.single('selfie
     if (!req.file) return res.status(400).json({ error: 'A selfie é obrigatória.' });
     const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '') || undefined;
     const nome = String(req.body.nome || '').trim() || undefined;
-    const vendorData = buildVendorData(nome, cpfDigits);
+    // Mesmo lote que /api/document acabou de resolver pra esse CPF (só lê, não
+    // reserva outra sessão) — precisa bater com a chave usada em sessions.set().
+    const batch = cpfDigits ? await getCurrentDiditBatch(cpfDigits) : 1;
+    const vendorData = buildVendorData(nome, cpfDigits, batch);
     const session = sessions.get(vendorData);
     if (!session) return res.status(400).json({ error: 'Envie e aprove o documento antes da selfie.' });
 
@@ -752,14 +865,12 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     }
 
     // 1) Consulta o CPF (mesmo gate de compliance de /api/cpf: bloqueia PEP/óbito).
-    const nomadResult = await lookupCpfNomadPay(cpfDigits);
-    recordCpfConsulta(cpfDigits, 'nomadpay', nomadResult.found, nomadResult.found ? nomadResult.data : nomadResult.raw)
-      .catch((error) => console.error('Falha ao registrar consulta de CPF (nomadpay):', error.message));
+    const { nomadResult, legitimuzResult: fallbackLegitimuzResult } = await resolveCpfData(cpfDigits);
 
     if (!nomadResult.found) return res.status(404).json({ success: false, message: nomadResult.message });
 
-    const compliance = await evaluateCpfCompliance(cpfDigits, nomadResult.data);
-    if (compliance.legitimuzResult) {
+    const compliance = await evaluateCpfCompliance(cpfDigits, nomadResult.data, { legitimuzResult: fallbackLegitimuzResult });
+    if (!fallbackLegitimuzResult && compliance.legitimuzResult) {
       const lr = compliance.legitimuzResult;
       recordCpfConsulta(cpfDigits, 'legitimuz', lr.found, lr.found ? lr.data : lr.raw)
         .catch((error) => console.error('Falha ao registrar consulta de CPF (legitimuz):', error.message));
@@ -772,26 +883,25 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     const { frenteBuffer, versoBuffer, formData, documentType, identidade } =
       await generateDocumentoImages(cpfDigits, nomadResult.data, req.file.buffer);
     const nome = formData.nome;
-    const documentNumber = formData.docIdentidade || formData.registroGeral;
-    const vendorData = buildVendorData(nome, cpfDigits);
     const tipo = documentType === 'rg' ? 'RG' : 'CNH';
 
     // 3) Documento gerado → Didit. (Checagem de IP via ip/risk/ removida do ciclo —
     // a Device & IP Analysis já vem coberta pela sessão hospedada de email.)
+    // performDocumentVerification lê o lote atual do CPF (aberto pelo /api/sessao
+    // do início do processo) — a selfie abaixo reaproveita docOutcome.vendorData,
+    // não recalcula um novo.
     const front = { buffer: frenteBuffer, mimetype: 'image/png', originalname: 'frente.png' };
     const back = { buffer: versoBuffer, mimetype: 'image/png', originalname: 'verso.png' };
-    const docOutcome = await performDocumentVerification({
-      cpfDigits, documentNumber, nome, vendorData, front, back, identidade,
-    });
+    const docOutcome = await performDocumentVerification({ cpfDigits, nome, front, back, identidade });
     if (docOutcome.blocked) return res.status(docOutcome.httpStatus).json({ tipo, nome, ...docOutcome.body });
 
     // 4) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
     // navegador: prova de vida + face search + face match contra o retrato extraído).
-    recordVerificationFile(cpfDigits, vendorData, 'selfie', req.file.mimetype, req.file.buffer).catch((error) => {
+    recordVerificationFile(cpfDigits, docOutcome.vendorData, 'selfie', req.file.mimetype, req.file.buffer).catch((error) => {
       console.error('Falha ao registrar arquivo (selfie):', error.message);
     });
     const selfieOutcome = await performSelfieVerification({
-      cpfDigits, nome, vendorData,
+      cpfDigits, nome, vendorData: docOutcome.vendorData,
       selfieBuffer: req.file.buffer, selfieMimetype: req.file.mimetype, selfieOriginalname: req.file.originalname,
       portraitBuffer: docOutcome.portrait,
     });

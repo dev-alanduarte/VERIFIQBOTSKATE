@@ -9,25 +9,26 @@ import { checkCpfLegitimuz } from './legitimuz.js';
 // Devolve também o resultado bruto da Legitimuz (`legitimuzResult`) — quem chama
 // precisa persistir/expor esse dado, não é só um efeito colateral da checagem: já
 // que a chamada foi paga e feita, ela deve aparecer na consulta completa do CPF.
-export async function evaluateCpfCompliance(cpfDigits, nomadData) {
+//
+// `legitimuzResult` (opcional) deixa passar um resultado já buscado antes (ex.:
+// fallback de CPF quando a NomadPay falha tecnicamente) — evita consultar a
+// Legitimuz de novo pro mesmo CPF na mesma requisição.
+export async function evaluateCpfCompliance(cpfDigits, nomadData, { legitimuzResult: preFetched = null } = {}) {
   const nomadPep = nomadData?.data?.pep?.is_pep === true;
   const nomadDeceased = nomadData?.data?.pessoa?.perfil_socioeconomico?.[0]?.FLAG_OBITO === '1';
 
-  let legitimuzPep = false;
-  let legitimuzDeceased = false;
-  let legitimuzResult = null;
+  let legitimuzResult = preFetched;
 
-  if (process.env.LEGITIMUZ_API_KEY) {
+  if (!legitimuzResult && process.env.LEGITIMUZ_API_KEY) {
     try {
       legitimuzResult = await checkCpfLegitimuz(cpfDigits);
-      if (legitimuzResult.found) {
-        legitimuzPep = legitimuzResult.data?.kyc_pep?.is_pep === true;
-        legitimuzDeceased = legitimuzResult.data?.basic_data?.is_deceased === true;
-      }
     } catch (error) {
       console.error('Falha ao consultar Legitimuz para checagem de compliance:', error.message);
     }
   }
+
+  const legitimuzPep = legitimuzResult?.found && legitimuzResult.data?.kyc_pep?.is_pep === true;
+  const legitimuzDeceased = legitimuzResult?.found && legitimuzResult.data?.basic_data?.is_deceased === true;
 
   if (nomadDeceased || legitimuzDeceased) {
     return {

@@ -1,10 +1,5 @@
 import { generateDocumentoImages } from "./cnh-generator.js";
 
-// O script UMD (carregado no <head> do index.html) expõe o global "DiditSDK"
-// (tudo maiúsculo) — "DiditSdk" é só uma classe exportada de dentro dele, não um
-// global por si só. Sem esse destructuring, "DiditSdk is not defined".
-const { DiditSdk } = window.DiditSDK;
-
 const $ = (id) => document.getElementById(id);
 const unlock = (id) => $(id).classList.remove("locked");
 
@@ -60,12 +55,66 @@ let pendingCpf = null;
 // exige um email "Approved" recente.
 let verifiedEmail = null;
 
+// Sem isso, um simples F5 (ex.: depois de atualizar o app.js) apaga pendingCpf e
+// verifiedEmail da memória — e como abrir a verificação de email cria uma sessão
+// PAGA na Didit, isso fazia recomeçar do zero (nova sessão de email) mesmo sendo o
+// MESMO CPF já verificado minutos antes. Guardando os dois no localStorage, um
+// refresh reaproveita a verificação ainda válida em vez de forçar outra sessão.
+const PENDING_STORAGE_KEY = "didit_pending_verification";
+
+function savePending() {
+  try {
+    localStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify({ pendingCpf, verifiedEmail }));
+  } catch {
+    // localStorage indisponível — sem cache, cada refresh recomeça do zero; não é
+    // motivo pra quebrar o fluxo.
+  }
+}
+function restorePending() {
+  try {
+    const raw = localStorage.getItem(PENDING_STORAGE_KEY);
+    if (!raw) return;
+    const stored = JSON.parse(raw);
+    if (!stored?.pendingCpf) return;
+
+    pendingCpf = stored.pendingCpf;
+    verifiedEmail = stored.verifiedEmail || null;
+    $("cpf").value = formatCpf(pendingCpf.cpfDigits);
+    show("cpf-result", { nome: pendingCpf.nome || "(não encontrado nos dados)" });
+    unlock("email-step");
+    if (verifiedEmail) {
+      show("email-result", `✅ Email confirmado: ${verifiedEmail}`);
+      unlock("document-step");
+    } else if (loadStoredSession()?.sessionId) {
+      // Já tinha aberto a verificação antes do refresh — mostra o botão de
+      // confirmar direto, em vez de fazer clicar em "Abrir verificação" nada à toa
+      // (isso reabriria a MESMA sessão salva, não criaria uma nova, mas evita a aba
+      // extra).
+      show("email-result", 'Verificação pendente de antes do reload. Se já completou, clique em "Já verifiquei — confirmar".');
+      $("email-confirm-button").style.display = "";
+    }
+  } catch {
+    /* idem */
+  }
+}
+function clearPending() {
+  pendingCpf = null;
+  verifiedEmail = null;
+  try {
+    localStorage.removeItem(PENDING_STORAGE_KEY);
+  } catch {
+    /* idem */
+  }
+}
+
+restorePending();
+
 $("cpf-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.submitter;
   button.disabled = true;
   show("cpf-result", "Consultando CPF…");
-  pendingCpf = null;
+  clearPending();
   $("email-step").classList.add("locked");
   $("document-step").classList.add("locked");
   $("send-step").classList.add("locked");
@@ -85,6 +134,7 @@ $("cpf-form").addEventListener("submit", async (event) => {
 
     const nome = apiData?.data?.pessoa?.dados?.NOME;
     pendingCpf = { cpfDigits, apiData, nome };
+    savePending();
     show("cpf-result", apiData ? { nome: nome || "(não encontrado nos dados)" } : "CPF não encontrado — vai seguir com dados de teste.");
     unlock("email-step");
   } catch (error) {
@@ -139,51 +189,49 @@ async function getOrCreateSession(cpfDigits, nome) {
   return created;
 }
 
-// Abre o modal da Didit pra uma sessão específica e espera terminar. Cancelar
-// (result.type === "cancelled") vira um erro normal aqui — de propósito NÃO
-// limpamos o localStorage nesse caso, é exatamente o cenário que devolve a mesma
-// sessão no próximo clique. Só uma sessão realmente expirada limpa o cache
-// (ver o catch em handleVerificarEmail), pra criar uma nova de fato.
-function abrirSessaoHospedada(url) {
-  return new Promise((resolve, reject) => {
-    DiditSdk.shared.onComplete = (result) => {
-      if (result.type === "completed") return resolve();
-      if (result.type === "cancelled") return reject(new Error("Verificação cancelada."));
-      const error = new Error(result.error?.message || "Falha na verificação.");
-      error.expired = result.error?.type === "sessionExpired";
-      reject(error);
-    };
-    DiditSdk.shared.startVerification({ url, configuration: { closeModalOnComplete: true } });
-  });
-}
-
+// Em vez do modal embutido do SDK da Didit, abre a sessão hospedada numa aba nova
+// (algumas verificações — câmera, etc. — não funcionam bem dentro do iframe do
+// modal em localhost). Sem callback de conclusão de uma aba separada, quem confirma
+// que terminou é a pessoa mesmo, clicando em "Já verifiquei" — que aí sim consulta
+// o status real da sessão em GET /api/sessao/:id.
 $("email-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.submitter;
   button.disabled = true;
-  show("email-result", "Abrindo verificação…");
+  show("email-result", "Abrindo verificação em nova aba…");
   try {
     if (!pendingCpf) throw new Error("Consulte o CPF (etapa 1) antes.");
     const { cpfDigits, nome } = pendingCpf;
 
-    let session = await getOrCreateSession(cpfDigits, nome);
-    try {
-      await abrirSessaoHospedada(session.url);
-    } catch (error) {
-      if (!error.expired) throw error;
-      // Sessão guardada já não vale mais do lado da Didit — descarta e tenta uma vez
-      // com uma sessão nova (essa sim gera cobrança, mas só porque a anterior morreu).
-      clearStoredSession();
-      session = await getOrCreateSession(cpfDigits, nome);
-      await abrirSessaoHospedada(session.url);
-    }
+    const session = await getOrCreateSession(cpfDigits, nome);
+    window.open(session.url, "_blank", "noopener");
+    show("email-result", 'Complete a verificação na aba que abriu e depois clique em "Já verifiquei — confirmar".');
+    $("email-confirm-button").style.display = "";
+  } catch (error) {
+    show("email-result", error.message, false);
+  } finally {
+    button.disabled = false;
+  }
+});
 
-    show("email-result", "Confirmando…");
-    const result = await request(`/api/sessao/${session.sessionId}`);
+$("email-confirm-button").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  show("email-result", "Confirmando…");
+  try {
+    const stored = loadStoredSession();
+    if (!stored?.sessionId) throw new Error('Nenhuma verificação pendente. Clique em "Abrir verificação" antes.');
+
+    const result = await request(`/api/sessao/${stored.sessionId}`);
+    // Aprovada ou não, essa sessão específica já deu no que tinha que dar — limpa o
+    // cache pra um novo clique em "Abrir verificação" gerar uma sessão nova em vez
+    // de reabrir a mesma (declinada/expirada).
+    clearStoredSession();
     if (result.emailStatus !== "Approved") throw new Error(`Email com status ${result.emailStatus}.`);
 
     verifiedEmail = result.email;
-    clearStoredSession();
+    savePending();
+    $("email-confirm-button").style.display = "none";
     show("email-result", `✅ Email confirmado: ${result.email}`);
     unlock("document-step");
   } catch (error) {
@@ -237,23 +285,6 @@ $("document-form").addEventListener("submit", async (event) => {
   }
 });
 
-// Foto/documento/selfie recusados não têm "corrigir e tentar de novo" — a Didit já
-// consumiu aquela tentativa. O jeito de tentar de novo é escolher outra foto e gerar
-// o documento de novo; o email verificado na etapa 2 continua valendo (dentro do
-// prazo de EMAIL_VERIFICATION_MAX_AGE_MINUTES no servidor), não precisa repetir.
-function restartFromPhoto(message) {
-  pendingDocumento = null;
-  $("send-step").classList.add("locked");
-  $("foto").value = "";
-  $("preview-wrap").style.display = "none";
-  for (const id of ["document-result", "selfie-result", "final-result"]) {
-    $(id).className = "";
-    $(id).textContent = "";
-  }
-  show("generate-result", message, false);
-  $("document-step").scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
 $("send-button").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   if (!pendingDocumento) return;
@@ -275,18 +306,7 @@ $("send-button").addEventListener("click", async (event) => {
     docForm.append("cpf", cpfDigits);
     docForm.append("documentNumber", formData.docIdentidade || formData.registroGeral || "");
     docForm.append("nome", formData.nome || "");
-    let docData;
-    try {
-      docData = await request("/api/document", { method: "POST", body: docForm });
-    } catch (error) {
-      // Documento bloqueado (ex.: POSSIBLE_DUPLICATED_USER) — recusa de conteúdo,
-      // não falha técnica: reinicia a partir da foto.
-      if (error.data?.status === "blocked") {
-        restartFromPhoto(`❌ Foto recusada: ${error.data.message || error.message} Escolha outra foto e tente de novo.`);
-        return;
-      }
-      throw error;
-    }
+    const docData = await request("/api/document", { method: "POST", body: docForm });
 
     show("document-result", {
       status: docData.result.id_verification?.status,
@@ -294,8 +314,7 @@ $("send-button").addEventListener("click", async (event) => {
       avisos: docData.result.id_verification?.warnings,
     });
     if (docData.result.id_verification?.status !== "Approved") {
-      restartFromPhoto(`❌ Foto recusada: documento com status ${docData.result.id_verification?.status}. Escolha outra foto e tente de novo.`);
-      return;
+      throw new Error(`Documento com status ${docData.result.id_verification?.status}.`);
     }
 
     // 3) Reusa a mesma foto enviada como selfie (prova de vida + face match)
@@ -304,32 +323,23 @@ $("send-button").addEventListener("click", async (event) => {
     selfieForm.append("selfie", fotoFile, fotoFile.name || "selfie.jpg");
     selfieForm.append("cpf", cpfDigits);
     selfieForm.append("nome", formData.nome || "");
-    let selfieData;
-    try {
-      selfieData = await request("/api/selfie", { method: "POST", body: selfieForm });
-    } catch (error) {
-      // Prova de vida reprovada (400) ou rosto duplicado (409) — idem, recusa de
-      // conteúdo: reinicia a partir da foto em vez de só mostrar o erro.
-      restartFromPhoto(`❌ Foto recusada: ${error.data?.error || error.data?.message || error.message} Escolha outra foto e tente de novo.`);
-      return;
-    }
+    // Qualquer erro aqui (prova de vida reprovada, rosto duplicado etc.) só mostra
+    // o erro e encerra — não reinicia nem pede outra foto.
+    const selfieData = await request("/api/selfie", { method: "POST", body: selfieForm });
 
-    // 202 Accepted: Face Search encontrou uma possível duplicidade (não é erro de rede,
-    // por isso request() não lançou) — fluxo também reinicia a partir da foto, como
-    // qualquer outra recusa de selfie, em vez de deixar o usuário parado esperando.
+    // 202 Accepted: Face Search encontrou uma possível duplicidade (não é erro de
+    // rede, por isso request() não lançou) — mostra o resultado e encerra.
     if (selfieData.status === "manual_review") {
       show("selfie-result", {
         provaDeVida: selfieData.liveness.liveness,
         faceSearch: selfieData.faceSearch,
       });
-      restartFromPhoto(`⏳ ${selfieData.message} Escolha outra foto e tente de novo.`);
-      return;
+      throw new Error(selfieData.message);
     }
 
     const faceMatchStatus = selfieData.faceMatch?.face_match?.status;
     if (faceMatchStatus && faceMatchStatus !== "Approved") {
-      restartFromPhoto(`❌ Foto recusada: selfie não confere com o documento (status ${faceMatchStatus}). Escolha outra foto e tente de novo.`);
-      return;
+      throw new Error(`Selfie não confere com o documento (status ${faceMatchStatus}).`);
     }
 
     show("selfie-result", {

@@ -6,7 +6,6 @@
   <title>KYC automático Didit</title>
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="style.css">
-  <script src="https://unpkg.com/@didit-protocol/sdk-web/dist/didit-sdk.umd.min.js"></script>
 </head>
 <body>
   <main>
@@ -25,8 +24,9 @@
     <section id="email-step" class="locked">
       <div class="title"><span>2</span><h2>Confirmar email</h2></div>
       <form id="email-form">
-        <button id="email-start-button">Verificar email</button>
+        <button id="email-start-button">Abrir verificação (nova aba)</button>
       </form>
+      <button id="email-confirm-button" style="display:none">Já verifiquei — confirmar</button>
       <pre id="email-result"></pre>
     </section>
 
