@@ -151,8 +151,9 @@ quando já foram calculados (a partir da 3ª etapa em diante):
 - Email ainda não confirmado → `403 {"status":"blocked","reason":"EMAIL_NAO_VERIFICADO",...}` (ver [Visão geral do ciclo](#visão-geral-do-ciclo)).
 - CPF não encontrado → `404` (mesmo formato de `GET /api/cpf`).
 - CPF bloqueado por PEP/óbito → `403 {"status":"blocked","reason":"DECEASED"|"PEP",...}`.
-- Documento já processado ou duplicidade de usuário → `409` (mesmo de `POST /api/document`).
-- Prova de vida reprovada / rosto duplicado / revisão manual → `400`/`409`/`202` (mesmo de `POST /api/selfie`), já com `resumoCompleto`.
+- Rosto já usado num documento de outro CPF → `409` (mesmo de `POST /api/document`).
+- Prova de vida reprovada / revisão manual → `400`/`202` (mesmo de `POST /api/selfie`), com `resumoCompleto`.
+- Rosto duplicado na selfie (mesmo do mesmo CPF num lote anterior — ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) → `409` (mesmo de `POST /api/selfie`), sem `resumoCompleto`.
 
 Use os endpoints em etapas (`/api/document`, `/api/selfie`) só se precisar de
 controle fino entre os passos (por exemplo, mostrar cada resultado pro usuário
@@ -203,6 +204,23 @@ que o fornecedor devolver:
 ```json
 { "success": false, "message": "CPF nao encontrado no sistema de busca." }
 ```
+
+A NomadPay devolve esse mesmo formato (`success:false`, status `502`) tanto quando
+o CPF genuinamente não existe na base dela quanto quando ELA falha tecnicamente
+(timeout, erro interno — ex.: `"message":"timeout na consulta FDX"`). O servidor
+distingue os dois casos pelo texto da mensagem: só uma falha técnica real aciona o
+fallback abaixo; um "não encontrado" de verdade cai direto no `404` acima, sem
+consultar mais nada.
+
+**Fallback pra Legitimuz em falha técnica da NomadPay**: quando a falha é técnica
+(não um "não encontrado" genuíno) e `LEGITIMUZ_API_KEY` está configurada, o
+servidor consulta a Legitimuz antes de desistir. Se ela encontrar o CPF, os dados
+cadastrais que ela tem (nome, nome da mãe, data de nascimento) são usados na
+geração do documento no lugar dos da NomadPay — o que ela não tem (RG, órgão
+emissor, endereço, CNH) continua sendo sorteado aleatoriamente, exatamente como já
+acontece hoje quando a NomadPay não tem esses campos preenchidos. O gate de
+compliance (PEP/óbito) roda normalmente sobre esse resultado da Legitimuz. Se a
+Legitimuz também não encontrar (ou falhar), o fluxo segue pro `404` padrão acima.
 
 **CPF inválido (`400`)**: `{ "error": "CPF inválido." }`
 
@@ -300,6 +318,11 @@ Exige uma consulta de CPF recente (`GET /api/cpf`, `/api/legitimuz` ou
 `/api/consulta`, no máximo `CPF_CONSULTA_MAX_AGE_MINUTES` — padrão 30 min) antes
 — é de lá que sai o nome usado no `vendor_data`/`metadata` da sessão.
 
+**Cada chamada aqui é o "início de um processo novo" pra esse CPF** — e sempre
+avança o lote de sessão dele (`vendor_data` ganha um sufixo `-N` crescente a partir
+da 2ª chamada). Ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data) logo
+abaixo pra entender o efeito disso no documento/selfie que vêm em seguida.
+
 `Content-Type: application/json`:
 
 ```json
@@ -363,6 +386,42 @@ prosseguimento do ciclo é sempre o email.
 
 ---
 
+## Lotes de sessão da Didit (`vendor_data`)
+
+`vendor_data` é o identificador que agrupa as sessões de um CPF no dashboard da
+Didit — por padrão `<nome-slugificado>-<cpf>` (ex.:
+`guilherme-henrique-de-souza-jacom-22611292892`). Pra esse card não virar uma
+lista infinita de sessões acumuladas do mesmo CPF, ele é dividido em **lotes**:
+
+- O **lote 1** usa o `vendor_data` "normal", sem sufixo.
+- Cada `POST /api/sessao` novo pra esse CPF — ou seja, cada vez que o processo é
+  **reiniciado do zero** (CPF consultado de novo, verificação de email aberta de
+  novo) — avança pro próximo lote, e o `vendor_data` ganha um sufixo `-N`
+  (`-2`, `-3`, `-4`...). Isso acontece **sempre**, incondicionalmente, não importa
+  se o lote anterior chegou a ser usado até o fim ou não.
+- `POST /api/document` e `POST /api/selfie` (ou `POST /api/verificacao`, que
+  chama os dois por baixo) **não avançam** o lote sozinhos — eles leem o lote
+  atual do CPF (o que o último `POST /api/sessao` deixou) e usam esse mesmo
+  `vendor_data` pro documento e pra selfie daquela tentativa. Reenviar o
+  documento ou a selfie sem reiniciar o processo (sem chamar `POST /api/sessao`
+  de novo) continua no mesmo lote.
+- **O CPF nunca fica bloqueado por causa disso** — não existe um teto de lotes;
+  cada reinício simplesmente ganha um número novo, indefinidamente.
+
+O que isso muda nas checagens de duplicidade:
+
+- **Documento** (`POST /api/document`): compara pelo **CPF**, não pelo `vendor_data`
+  exato — o mesmo CPF pode regerar/reenviar o documento em qualquer lote sem ser
+  tratado como duplicidade.
+- **Selfie** (`POST /api/selfie`): compara pelo `vendor_data` **exato** — só a
+  sessão *atual* fica isenta. Isso significa que **só a primeira verificação
+  daquele rosto passa limpo**; a partir do lote seguinte (mesmo sendo o mesmo CPF),
+  a selfie é bloqueada como duplicidade (ver a resposta `409` de `/api/selfie`
+  acima). Na prática: um CPF pode ser reiniciado quantas vezes quiser, mas o
+  rosto dele só "passa" de verdade pela selfie uma única vez.
+
+---
+
 ## `POST /api/ip` — `Content-Type: application/json` *(legado, fora do ciclo recomendado)*
 
 Analisa risco do IP do visitante (`ip/risk/` da Didit) isoladamente, sem SDK/tela
@@ -423,11 +482,16 @@ checagem avulsa.
 ## `POST /api/document` — `multipart/form-data`
 
 Campos: `front` (arquivo, obrigatório), `back` (arquivo, opcional), `cpf`,
-`documentNumber` (RG/identidade do documento), `nome`.
+`documentNumber` (aceito por compatibilidade, mas não é mais usado pra nada), `nome`.
 
-- Bloqueia com `409` se esse CPF **ou** `documentNumber` já foi verificado com
-  sucesso antes (não cobra de novo pelo mesmo documento).
-- Bloqueia com `409` se a Didit sinalizar `POSSIBLE_DUPLICATED_USER`.
+- **Não bloqueia mais** um CPF/documento só por já ter sido verificado com sucesso
+  antes — pode reenviar quantas vezes precisar, cada envio é uma nova checagem na
+  Didit.
+- Bloqueia com `409` se a Didit sinalizar `POSSIBLE_DUPLICATED_USER` (esse rosto já
+  apareceu em outra sessão de documento) — mas só quando essa outra sessão for de
+  um **CPF diferente**. O mesmo CPF reenviando o documento (inclusive depois de
+  avançar de lote, ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)
+  logo abaixo) não é tratado como duplicidade aqui.
 - Guarda o retrato extraído do documento em memória (até 15 min) para o Face Match
   do passo de selfie.
 
@@ -451,15 +515,11 @@ Campos: `front` (arquivo, obrigatório), `back` (arquivo, opcional), `cpf`,
 `result.id_verification.status` precisa ser `"Approved"` para seguir para
 `/api/selfie`.
 
-**Documento/CPF já verificado (`409`)**:
+**Rosto já usado em outro CPF (`409`)** — resposta simples, sem `status`/`reason`,
+sem pedir reenvio nem bloquear tentativas futuras:
 
 ```json
-{
-  "status": "blocked",
-  "reason": "DOCUMENT_ALREADY_SUBMITTED",
-  "message": "Este CPF/documento já foi verificado anteriormente. Bloqueado para não gerar uma nova cobrança.",
-  "verifiedAt": "2026-09-16T04:53:00.000Z"
-}
+{ "error": "Foi encontrado um documento com o mesmo rosto em outra sessão." }
 ```
 
 ---
@@ -524,7 +584,19 @@ configurada ou a Legitimuz não tiver encontrado o CPF. `resumoCompleto.arquivos
 só tem as chaves dos arquivos que existirem pra esse CPF — `document_back` fica
 de fora se o documento não tiver verso (RG de alguns estados, por exemplo).
 
-**Duplicidade facial confirmada (`409`)**: `reason: "FACE_ALREADY_USED_BY_ANOTHER_ACCOUNT"` (também com `resumoCompleto`).
+**Duplicidade facial confirmada (`409`)** — resposta simples, sem `resumoCompleto`,
+sem pedir reenvio nem bloquear tentativas futuras:
+
+```json
+{ "error": "Este rosto já está associado a outra conta (foto duplicada)." }
+```
+
+Dispara quando o Face Search encontra esse mesmo rosto numa sessão aprovada com um
+`vendor_data` **diferente do atual** — inclusive o do mesmo CPF num lote anterior
+(ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data) abaixo): só a
+**primeira** verificação daquele rosto passa por aqui sem bloqueio; qualquer
+repetição depois (mesmo CPF ou não) é tratada como duplicidade.
+
 **Revisão manual (`202`)**: `status: "manual_review"`, `reason: "POSSIBLE_DUPLICATED_FACE"` (não roda Face Match; também com `resumoCompleto`).
 **Prova de vida reprovada (`400`)**: `{ "error": "Prova de vida com status ..." , "liveness": { }, "resumoCompleto": { } }`.
 
@@ -555,8 +627,8 @@ automaticamente no boot (`initSchema()` em `src/db.js`):
 
 | Tabela | Substitui | Uso |
 |---|---|---|
-| `processed_documents` | `data/processed-documents.json` (removido) | Bloqueia reenvio do mesmo CPF/documento pra `/api/document`. |
 | `ip_attempts` | contador em memória anterior | Teto de `IP_CHECK_MAX_ATTEMPTS` tentativas de `/api/ip` por CPF. |
+| `didit_sessions` | não existia | Numera o lote/`vendor_data` atual de cada CPF (ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) — avança a cada `POST /api/sessao`. |
 | `cpf_consultas` | não existia | Histórico/auditoria de toda consulta feita em `/api/cpf`, `/api/legitimuz` e `/api/consulta` (fornecedor, se encontrou, resposta crua, data). |
 | `api_tokens` | `x-internal-key` fixa (removida) | Credenciais dos clientes da API — um Bearer token por cliente, com hash SHA-256, criação/revogação individual. |
 | `verification_steps` | não existia | Resultado bruto mais recente de `/api/ip`, `/api/document` e `/api/selfie` por CPF — é o que monta o `resumoCompleto` devolvido por `/api/selfie` e `/api/verificacao`. |
