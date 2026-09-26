@@ -136,6 +136,9 @@ const DEFAULT_RG_TEXT_POSITIONS = {
   filiacao: { x: 290, y: 145 },
   dataNascimento: { x: 193, y: 218 },
   naturalidade: { x: 318, y: 218 },
+  // Sempre logo abaixo de "dataNascimento" (mesmo x, +26px) — mesmo offset
+  // calibrado no gerador do servidor (src/services/documentGenerator.js).
+  orgaoEmissor: { x: 193, y: 244 },
   assinaturaIdentificado: { x: 200, y: 265 },
   cpf: { x: 78, y: 378 },
   registroGeral: { x: 40, y: 409 },
@@ -160,6 +163,7 @@ const RG_FIELD_FONT_SIZES = {
   dataExpedicao: 10,
   naturalidade: 9,
   dataNascimento: 10,
+  orgaoEmissor: 9,
 };
 
 // Largura de quebra de linha (em px, não em "ch") de cada campo que estoura
@@ -260,6 +264,7 @@ const CNHGenerator = () => {
     filiacao: "NOME DOS PAIS",
     dataNascimento: "01/01/1990",
     naturalidade: "CIDADE",
+    orgaoEmissor: "SSP",
     cpf: "000.000.000-00",
     registroGeral: "00000000",
     local: "UF",
@@ -418,6 +423,10 @@ const CNHGenerator = () => {
             dataNascimento:
               d.NASC && d.NASC !== "SEM RESULTADO" ? d.NASC : "01/01/1990",
             naturalidade: endereco ? endereco.CIDADE : "BRASÍLIA", // só a cidade, sem "- UF"
+            orgaoEmissor:
+              d.ORGAO_EMISSOR && d.ORGAO_EMISSOR !== "SEM RESULTADO"
+                ? d.ORGAO_EMISSOR
+                : "SSP",
             cpf: formatCpf(d.CPF || cpfInput),
             registroGeral:
               d.RG && d.RG !== "SEM RESULTADO" ? d.RG : generateRandomRG(),
