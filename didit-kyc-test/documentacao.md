@@ -114,7 +114,7 @@ sem chegar nas próximas (não gera documento se o email não estiver confirmado
 não gasta chamada de documento se o CPF já estiver bloqueado, etc.):
 
 1. Gate de email — `403 EMAIL_NAO_VERIFICADO` se não achar um `GET /api/sessao/:id` "Approved" recente pra esse email.
-2. Consulta NomadPay + checagem de compliance (mesma de `GET /api/cpf`, ver abaixo) — **nunca bloqueia**, só devolve o bloco `compliance` na resposta final.
+2. Consulta NomadPay + gate de compliance (mesmo de `GET /api/cpf`, ver abaixo) — `403` se PEP, óbito ou situação cadastral irregular.
 3. Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da `foto`.
 4. `id-verification/` na Didit com o documento gerado.
 5. Prova de vida + Face Search + Face Match na Didit, reaproveitando a mesma `foto`.
@@ -127,7 +127,6 @@ documento gerado:
   "tipo": "CNH",
   "nome": "GUILHERME HENRIQUE DE SOUZA JACOM",
   "vendorData": "guilherme-henrique-de-souza-jacom-22611292892",
-  "compliance": { "pep": false, "deceased": false, "cpfIrregular": false, "situacaoCadastral": "Regular" },
   "liveness": { "liveness": { "status": "Approved", "...": "..." } },
   "faceSearch": { "status": "Approved", "...": "..." },
   "faceMatch": { "face_match": { "status": "Approved", "score": 99.43 } },
@@ -151,7 +150,7 @@ quando já foram calculados (a partir da 3ª etapa em diante):
 
 - Email ainda não confirmado → `403 {"status":"blocked","reason":"EMAIL_NAO_VERIFICADO",...}` (ver [Visão geral do ciclo](#visão-geral-do-ciclo)).
 - CPF não encontrado → `404` (mesmo formato de `GET /api/cpf`).
-- PEP, óbito ou situação cadastral irregular **não bloqueiam** — vêm informados no bloco `compliance` de qualquer resposta a partir da 2ª etapa (inclusive nos bloqueios abaixo).
+- CPF bloqueado por PEP/óbito/situação cadastral irregular → `403 {"status":"blocked","reason":"DECEASED"|"PEP"|"CPF_IRREGULAR",...}`.
 - Rosto já usado num documento de outro CPF → `409` (mesmo de `POST /api/document`).
 - Prova de vida reprovada / revisão manual → `400`/`202` (mesmo de `POST /api/selfie`), com `resumoCompleto`.
 - Rosto duplicado na selfie (mesmo do mesmo CPF num lote anterior — ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) → `409` (mesmo de `POST /api/selfie`), sem `resumoCompleto`.
@@ -169,18 +168,18 @@ endereços, registros de CNH, telefones, e-mails, score etc.). Usada também pel
 gerador de documento no navegador — por isso a resposta de sucesso mantém o formato
 cru da NomadPay, sem transformação.
 
-Antes de devolver os dados, roda uma **checagem de compliance**: PEP (Pessoa
-Exposta Politicamente), óbito e situação cadastral na Receita Federal — usando
-**exclusivamente a Legitimuz** como fonte desses três sinais (`kyc_pep.is_pep`,
-`basic_data.is_deceased`, `basic_data.document_status`). A NomadPay **não** é
-usada pra isso — ela já teve casos de dizer que o titular estava vivo/regular pra
-um CPF que a Legitimuz já registra como falecido/irregular, então só a Legitimuz
-decide esses três sinais. **Nunca bloqueia** — o resultado só vem no bloco
-`compliance` da resposta. Se `LEGITIMUZ_API_KEY` não estiver configurada, a
-consulta falhar, ou o CPF não for encontrado lá, os três sinais voltam `false`/
-`null` (não dá pra confirmar, não é o mesmo que "está tudo bem").
+Antes de devolver os dados, roda um **gate de compliance**: PEP (Pessoa Exposta
+Politicamente), óbito e situação cadastral irregular na Receita Federal bloqueiam
+a geração do documento. Usa **exclusivamente a Legitimuz** como fonte desses três
+sinais (`kyc_pep.is_pep`, `basic_data.is_deceased`, `basic_data.document_status`)
+— a NomadPay **não** é usada pra isso, mesmo que ela também tenha campos parecidos
+(`pep.is_pep`, `perfil_socioeconomico[].FLAG_OBITO`/`STATUS_RECEITA_FEDERAL`): ela
+já teve casos de dizer que o titular estava vivo/regular pra um CPF que a
+Legitimuz já registra como falecido/irregular, então só a Legitimuz decide. Se
+`LEGITIMUZ_API_KEY` não estiver configurada, a consulta falhar, ou o CPF não for
+encontrado lá, nenhum dos três bloqueia (não dá pra confirmar nada).
 
-**Sucesso (`200`)** — corpo da NomadPay (sem alterações) mais o bloco `compliance`:
+**Sucesso (`200`)** — corpo idêntico ao devolvido pela NomadPay:
 
 ```json
 {
@@ -196,15 +195,9 @@ consulta falhar, ou o CPF não for encontrado lá, os três sinais voltam `false
       "score": [ { "CSBA": "583", "CSBA_FAIXA": "BAIXO" } ]
     },
     "pep": { "is_pep": false }
-  },
-  "compliance": { "pep": false, "deceased": false, "cpfIrregular": false, "situacaoCadastral": "Regular" }
+  }
 }
 ```
-
-`compliance.situacaoCadastral` vem exatamente o texto que a Legitimuz devolver em
-`basic_data.document_status` (ex.: `"Regular"`, `"Suspensa"`, `"TITULAR FALECIDO"`)
-— `cpfIrregular` é `true` sempre que esse texto existir e não for "regular"
-(case-insensitive).
 
 **CPF não encontrado na base (`404`)** — a NomadPay costuma responder
 `{"success":false,"status":502,"message":"CPF não encontrado na base FDX"}`; este
@@ -233,6 +226,16 @@ compliance já usa essa mesma consulta à Legitimuz (não faz uma segunda). Se a
 Legitimuz também não encontrar (ou falhar), o fluxo segue pro `404` padrão acima.
 
 **CPF inválido (`400`)**: `{ "error": "CPF inválido." }`
+
+**Bloqueado por compliance — PEP, óbito ou situação cadastral irregular (`403`)**:
+
+```json
+{ "status": "blocked", "reason": "DECEASED", "message": "CPF pertence a um titular falecido — geração de documento bloqueada." }
+```
+
+`reason` é `"DECEASED"`, `"PEP"` ou `"CPF_IRREGULAR"` (esse último com a situação
+cadastral real da Legitimuz na mensagem, ex.: `"...regular na Receita Federal
+(Suspensa)..."`).
 
 ---
 

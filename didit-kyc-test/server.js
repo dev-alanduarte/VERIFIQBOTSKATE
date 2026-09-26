@@ -622,8 +622,8 @@ app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, nex
 
     if (!result.found) return res.status(404).json({ success: false, message: result.message });
 
-    // PEP, óbito e situação cadastral (só pela Legitimuz — ver compliance.js) nunca
-    // bloqueiam mais a consulta, só informam via o bloco `compliance` na resposta.
+    // Gate de compliance: PEP, óbito ou situação cadastral irregular (só pela
+    // Legitimuz — ver compliance.js) bloqueia a geração do documento.
     const compliance = await evaluateCpfCompliance(cpfDigits, { legitimuzResult: fallbackLegitimuzResult });
 
     // Se a Legitimuz já não tinha sido consultada pelo fallback acima, essa é uma
@@ -636,15 +636,11 @@ app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, nex
       });
     }
 
-    res.json({
-      ...result.data,
-      compliance: {
-        pep: compliance.pep,
-        deceased: compliance.deceased,
-        cpfIrregular: compliance.cpfIrregular,
-        situacaoCadastral: compliance.situacaoCadastral,
-      },
-    });
+    if (compliance.blocked) {
+      return res.status(403).json({ status: 'blocked', reason: compliance.reason, message: compliance.message });
+    }
+
+    res.json(result.data);
   } catch (error) { next(error); }
 });
 
@@ -919,22 +915,17 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
 
     if (!nomadResult.found) return res.status(404).json({ success: false, message: nomadResult.message });
 
-    // PEP, óbito e situação cadastral (só pela Legitimuz — ver compliance.js) nunca
-    // bloqueiam mais o fluxo, só informam via o bloco `compliance` na resposta final.
+    // Gate de compliance: PEP, óbito ou situação cadastral irregular (só pela
+    // Legitimuz — ver compliance.js) bloqueia a geração do documento.
     const compliance = await evaluateCpfCompliance(cpfDigits, { legitimuzResult: fallbackLegitimuzResult });
     if (!fallbackLegitimuzResult && compliance.legitimuzResult) {
       const lr = compliance.legitimuzResult;
       recordCpfConsulta(cpfDigits, 'legitimuz', lr.found, lr.found ? lr.data : lr.raw)
         .catch((error) => console.error('Falha ao registrar consulta de CPF (legitimuz):', error.message));
     }
-    const complianceBody = {
-      compliance: {
-        pep: compliance.pep,
-        deceased: compliance.deceased,
-        cpfIrregular: compliance.cpfIrregular,
-        situacaoCadastral: compliance.situacaoCadastral,
-      },
-    };
+    if (compliance.blocked) {
+      return res.status(403).json({ status: 'blocked', reason: compliance.reason, message: compliance.message });
+    }
 
     // 2) Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto.
     const { frenteBuffer, versoBuffer, formData, documentType, identidade } =
@@ -950,9 +941,7 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     const front = { buffer: frenteBuffer, mimetype: 'image/png', originalname: 'frente.png' };
     const back = { buffer: versoBuffer, mimetype: 'image/png', originalname: 'verso.png' };
     const docOutcome = await performDocumentVerification({ cpfDigits, nome, front, back, identidade });
-    if (docOutcome.blocked) {
-      return res.status(docOutcome.httpStatus).json({ tipo, nome, ...complianceBody, ...docOutcome.body });
-    }
+    if (docOutcome.blocked) return res.status(docOutcome.httpStatus).json({ tipo, nome, ...docOutcome.body });
 
     // 4) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
     // navegador: prova de vida + face search + face match contra o retrato extraído).
@@ -966,7 +955,7 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     });
 
     res.status(selfieOutcome.httpStatus).json({
-      tipo, nome, ...complianceBody, ...selfieOutcome.body,
+      tipo, nome, ...selfieOutcome.body,
     });
   } catch (error) { next(error); }
 });
