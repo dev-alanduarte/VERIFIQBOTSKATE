@@ -354,6 +354,13 @@ const CNHGenerator = () => {
     return orgaos[Math.floor(Math.random() * orgaos.length)];
   };
 
+  // Só pro RG (a CNH usa getRandomOrgao acima) — sorteado quando a NomadPay não
+  // tem ORGAO_EMISSOR real pra esse CPF.
+  const getRandomRgOrgao = () => {
+    const orgaos = ["SSP", "SDS", "SESP", "SEJUSP", "PC"];
+    return orgaos[Math.floor(Math.random() * orgaos.length)];
+  };
+
   const formatCpf = (value) => {
     const digits = (value || "").replace(/\D/g, "").slice(0, 11);
     return digits
@@ -426,7 +433,7 @@ const CNHGenerator = () => {
             orgaoEmissor:
               d.ORGAO_EMISSOR && d.ORGAO_EMISSOR !== "SEM RESULTADO"
                 ? d.ORGAO_EMISSOR
-                : "SSP",
+                : getRandomRgOrgao(),
             cpf: formatCpf(d.CPF || cpfInput),
             registroGeral:
               d.RG && d.RG !== "SEM RESULTADO" ? d.RG : generateRandomRG(),

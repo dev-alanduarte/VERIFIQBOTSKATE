@@ -518,6 +518,9 @@ const FONT_STACKS = {
 };
 
 const ORGAOS_EMISSORES = ['SSP', 'DETRAN'];
+// Só pro RG (a CNH usa ORGAOS_EMISSORES acima) — sorteado quando a NomadPay não
+// tem ORGAO_EMISSOR real pra esse CPF.
+const RG_ORGAOS_EMISSORES = ['SSP', 'SDS', 'SESP', 'SEJUSP', 'PC'];
 
 const MAX_NOME_LENGTH = 33;
 const truncateNome = (nome) => {
@@ -547,6 +550,10 @@ function generateRandomEspelho() {
 
 function getRandomOrgao() {
   return ORGAOS_EMISSORES[Math.floor(Math.random() * ORGAOS_EMISSORES.length)];
+}
+
+function getRandomRgOrgao() {
+  return RG_ORGAOS_EMISSORES[Math.floor(Math.random() * RG_ORGAOS_EMISSORES.length)];
 }
 
 function formatCpf(value) {
@@ -581,7 +588,7 @@ function resolveOrgaoEmissorCnh(d) {
 }
 
 function resolveOrgaoEmissorRg(d) {
-  return d.ORGAO_EMISSOR && d.ORGAO_EMISSOR !== 'SEM RESULTADO' ? d.ORGAO_EMISSOR : 'SSP';
+  return d.ORGAO_EMISSOR && d.ORGAO_EMISSOR !== 'SEM RESULTADO' ? d.ORGAO_EMISSOR : getRandomRgOrgao();
 }
 
 function resolveUfEmissao(d, fallbackUf) {

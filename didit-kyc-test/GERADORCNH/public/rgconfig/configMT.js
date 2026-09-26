@@ -18,8 +18,8 @@ export default {
       "y": 207
     },
     "orgaoEmissor": {
-      "x": 196,
-      "y": 233
+      "x": 197,
+      "y": 229
     },
     "assinaturaIdentificado": {
       "x": 210,

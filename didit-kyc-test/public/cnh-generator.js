@@ -84,6 +84,9 @@ const RG_TEXT_POSITIONS = {
   filiacao: { x: 199, y: 164 },
   dataNascimento: { x: 198, y: 212 },
   naturalidade: { x: 318, y: 212 },
+  // Sempre logo abaixo de "dataNascimento" (mesmo x, +26px) — mesmo offset
+  // calibrado no gerador do servidor (src/services/documentGenerator.js).
+  orgaoEmissor: { x: 198, y: 238 },
   assinaturaIdentificado: { x: 204, y: 273 },
   cpf: { x: 66, y: 374 },
   registroGeral: { x: 48, y: 405 },
@@ -106,7 +109,9 @@ const RG_WRAP_MAX_PX = { nome: 340, filiacao: 175 };
 // "naturalidade" menor (linha "DATA DE NASCIMENTO / NATURALIDADE" também é
 // apertada, e o valor deixou de incluir a UF, então nem precisava do tamanho
 // grande padrão).
-const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9, dataNascimento: 10 };
+const RG_FIELD_FONT_SIZES = {
+  registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9, dataNascimento: 10, orgaoEmissor: 9,
+};
 
 const FONT_STACKS = {
   texto: '"Courier New OS", "Courier New", monospace',
@@ -116,6 +121,12 @@ const FONT_STACKS = {
 };
 
 const ORGAOS_EMISSORES = ["SSP", "DETRAN"];
+// Só pro RG (a CNH usa ORGAOS_EMISSORES acima) — sorteado quando a NomadPay não
+// tem ORGAO_EMISSOR real pra esse CPF.
+const RG_ORGAOS_EMISSORES = ["SSP", "SDS", "SESP", "SEJUSP", "PC"];
+function getRandomRgOrgao() {
+  return RG_ORGAOS_EMISSORES[Math.floor(Math.random() * RG_ORGAOS_EMISSORES.length)];
+}
 
 // Limite de caracteres do nome no documento (CNH e RG) — por mais que a API
 // devolva um nome maior, no documento (e na assinatura, que reaproveita o
@@ -201,6 +212,8 @@ export function buildDocumentData(cpfInput, apiData) {
         filiacao: d.NOME_MAE || "NOME DA MÃE NÃO ENCONTRADO",
         dataNascimento: d.NASC && d.NASC !== "SEM RESULTADO" ? d.NASC : "01/01/1990",
         naturalidade: endereco ? endereco.CIDADE : "BRASÍLIA", // só a cidade, sem "- UF"
+        orgaoEmissor:
+          d.ORGAO_EMISSOR && d.ORGAO_EMISSOR !== "SEM RESULTADO" ? d.ORGAO_EMISSOR : getRandomRgOrgao(),
         cpf: formatCpf(d.CPF || cpfInput),
         registroGeral: d.RG && d.RG !== "SEM RESULTADO" ? d.RG : generateRandomRG(),
         local: uf, // no RG esse campo é só a UF (ex.: "SP"), não "CIDADE - UF"
