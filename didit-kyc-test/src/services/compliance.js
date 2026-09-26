@@ -1,22 +1,25 @@
 import { checkCpfLegitimuz } from './legitimuz.js';
 
-// Gate de compliance antes de gerar o documento (CNH/RG): PEP ou óbito em QUALQUER
-// um dos dois fornecedores bloqueia. A NomadPay já traz `pep.is_pep` e
-// `perfil_socioeconomico[].FLAG_OBITO` na mesma consulta usada pro documento (sem
-// custo extra); a Legitimuz é consultada à parte (best-effort — se falhar ou não
-// tiver LEGITIMUZ_API_KEY configurada, não bloqueia por isso, só não reforça o sinal).
+// Avalia PEP, óbito e situação cadastral (Receita Federal) pro CPF — usa
+// EXCLUSIVAMENTE a Legitimuz como fonte pra isso. A NomadPay já teve casos de
+// dizer que o titular está vivo/regular pra um CPF que a Legitimuz já registra
+// como falecido/irregular — não dá pra confiar nela pra esse tipo de sinal, só a
+// Legitimuz "bate o martelo" aqui.
 //
-// Devolve também o resultado bruto da Legitimuz (`legitimuzResult`) — quem chama
-// precisa persistir/expor esse dado, não é só um efeito colateral da checagem: já
-// que a chamada foi paga e feita, ela deve aparecer na consulta completa do CPF.
+// NUNCA bloqueia a geração do documento: só informa os três sinais (`pep`,
+// `deceased`, `cpfIrregular`/`situacaoCadastral`) pra quem chama decidir o que
+// fazer com isso na resposta final.
+//
+// A consulta à Legitimuz é best-effort: se falhar, não estiver configurada
+// (`LEGITIMUZ_API_KEY`), ou não encontrar o CPF, os três sinais voltam `false`/
+// `null` (não dá pra confirmar, não é o mesmo que "está tudo bem").
 //
 // `legitimuzResult` (opcional) deixa passar um resultado já buscado antes (ex.:
 // fallback de CPF quando a NomadPay falha tecnicamente) — evita consultar a
-// Legitimuz de novo pro mesmo CPF na mesma requisição.
-export async function evaluateCpfCompliance(cpfDigits, nomadData, { legitimuzResult: preFetched = null } = {}) {
-  const nomadPep = nomadData?.data?.pep?.is_pep === true;
-  const nomadDeceased = nomadData?.data?.pessoa?.perfil_socioeconomico?.[0]?.FLAG_OBITO === '1';
-
+// Legitimuz de novo pro mesmo CPF na mesma requisição. Devolve o resultado bruto
+// da Legitimuz de volta — quem chama precisa persistir/expor esse dado, não é só
+// um efeito colateral da checagem.
+export async function evaluateCpfCompliance(cpfDigits, { legitimuzResult: preFetched = null } = {}) {
   let legitimuzResult = preFetched;
 
   if (!legitimuzResult && process.env.LEGITIMUZ_API_KEY) {
@@ -27,47 +30,19 @@ export async function evaluateCpfCompliance(cpfDigits, nomadData, { legitimuzRes
     }
   }
 
-  const legitimuzPep = legitimuzResult?.found && legitimuzResult.data?.kyc_pep?.is_pep === true;
-  const legitimuzDeceased = legitimuzResult?.found && legitimuzResult.data?.basic_data?.is_deceased === true;
+  const found = legitimuzResult?.found === true;
+  const pep = found && legitimuzResult.data?.kyc_pep?.is_pep === true;
+  const deceased = found && legitimuzResult.data?.basic_data?.is_deceased === true;
+  const situacaoCadastral = found ? (legitimuzResult.data?.basic_data?.document_status ?? null) : null;
+  const cpfIrregular =
+    typeof situacaoCadastral === 'string' && situacaoCadastral.trim().toUpperCase() !== 'REGULAR';
 
-  if (nomadDeceased || legitimuzDeceased) {
-    return {
-      blocked: true,
-      reason: 'DECEASED',
-      message: 'CPF pertence a um titular falecido — geração de documento bloqueada.',
-      legitimuzResult,
-    };
-  }
-
-  if (nomadPep || legitimuzPep) {
-    return {
-      blocked: true,
-      reason: 'PEP',
-      message: 'CPF pertence a uma Pessoa Exposta Politicamente (PEP) — geração de documento bloqueada.',
-      legitimuzResult,
-    };
-  }
-
-  // Situação cadastral na Receita Federal: a NomadPay traz o texto pronto em
-  // perfil_socioeconomico[0].STATUS_RECEITA_FEDERAL ("REGULAR", "SUSPENSA",
-  // "CANCELADA" etc.); a Legitimuz traz o equivalente em basic_data.document_status
-  // ("Regular", "TITULAR FALECIDO" etc. — óbito já é tratado acima, não repete
-  // aqui). Só "regular" nos dois passa; ausência do campo não bloqueia (fornecedor
-  // pode não ter essa informação pro CPF).
-  const nomadStatus = nomadData?.data?.pessoa?.perfil_socioeconomico?.[0]?.STATUS_RECEITA_FEDERAL;
-  const legitimuzStatus = legitimuzResult?.found ? legitimuzResult.data?.basic_data?.document_status : undefined;
-  const nomadIrregular = typeof nomadStatus === 'string' && nomadStatus.trim().toUpperCase() !== 'REGULAR';
-  const legitimuzIrregular =
-    typeof legitimuzStatus === 'string' && legitimuzStatus.trim().toUpperCase() !== 'REGULAR';
-
-  if (nomadIrregular || legitimuzIrregular) {
-    return {
-      blocked: true,
-      reason: 'CPF_IRREGULAR',
-      message: `CPF não está com situação cadastral regular na Receita Federal (${nomadStatus || legitimuzStatus}) — geração de documento bloqueada.`,
-      legitimuzResult,
-    };
-  }
-
-  return { blocked: false, legitimuzResult };
+  return {
+    blocked: false,
+    pep,
+    deceased,
+    cpfIrregular,
+    situacaoCadastral,
+    legitimuzResult,
+  };
 }
