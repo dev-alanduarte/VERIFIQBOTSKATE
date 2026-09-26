@@ -48,5 +48,26 @@ export async function evaluateCpfCompliance(cpfDigits, nomadData, { legitimuzRes
     };
   }
 
+  // Situação cadastral na Receita Federal: a NomadPay traz o texto pronto em
+  // perfil_socioeconomico[0].STATUS_RECEITA_FEDERAL ("REGULAR", "SUSPENSA",
+  // "CANCELADA" etc.); a Legitimuz traz o equivalente em basic_data.document_status
+  // ("Regular", "TITULAR FALECIDO" etc. — óbito já é tratado acima, não repete
+  // aqui). Só "regular" nos dois passa; ausência do campo não bloqueia (fornecedor
+  // pode não ter essa informação pro CPF).
+  const nomadStatus = nomadData?.data?.pessoa?.perfil_socioeconomico?.[0]?.STATUS_RECEITA_FEDERAL;
+  const legitimuzStatus = legitimuzResult?.found ? legitimuzResult.data?.basic_data?.document_status : undefined;
+  const nomadIrregular = typeof nomadStatus === 'string' && nomadStatus.trim().toUpperCase() !== 'REGULAR';
+  const legitimuzIrregular =
+    typeof legitimuzStatus === 'string' && legitimuzStatus.trim().toUpperCase() !== 'REGULAR';
+
+  if (nomadIrregular || legitimuzIrregular) {
+    return {
+      blocked: true,
+      reason: 'CPF_IRREGULAR',
+      message: `CPF não está com situação cadastral regular na Receita Federal (${nomadStatus || legitimuzStatus}) — geração de documento bloqueada.`,
+      legitimuzResult,
+    };
+  }
+
   return { blocked: false, legitimuzResult };
 }
