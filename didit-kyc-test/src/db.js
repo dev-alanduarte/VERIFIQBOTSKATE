@@ -402,6 +402,7 @@ export async function getFullBundle(cpfDigits) {
     DocumentoOrgao: identidadeGerada?.orgao || null,
     DocumentoUF: identidadeGerada?.uf || null,
     DocumentoEmissao: identidadeGerada?.emissao || null,
+    DocumentoNaturalidade: identidadeGerada?.naturalidade || null,
     ip,
     document,
     selfie,

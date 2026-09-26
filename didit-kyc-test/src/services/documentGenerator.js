@@ -491,11 +491,24 @@ const RG_LAYOUT_BY_UF = {
   },
 };
 
+// "ÓRGÃO EXPEDIDOR" fica sempre logo abaixo de "DATA DE NASCIMENTO" no molde
+// (mesmo x, ~26px de distância verticalmente — calibrado visualmente comparando
+// com o rótulo já impresso no molde), então deriva a posição de cada UF a partir
+// da de dataNascimento já calibrada, em vez de repetir mais um par x/y em cada
+// bloco acima.
+const RG_ORGAO_EMISSOR_Y_OFFSET = 26;
+Object.values(RG_LAYOUT_BY_UF).forEach((layout) => {
+  const dn = layout.textPositions.dataNascimento;
+  if (dn) layout.textPositions.orgaoEmissor = { x: dn.x, y: dn.y + RG_ORGAO_EMISSOR_Y_OFFSET };
+});
+
 const RG_PHOTO_BOX = { left: 58, top: 134, width: 128, height: 170 };
 
 const RG_COMPACT_FIELDS = new Set(['registroCivil']);
 const RG_WRAP_MAX_PX = { nome: 340, filiacao: 175 };
-const RG_FIELD_FONT_SIZES = { registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9, dataNascimento: 10 };
+const RG_FIELD_FONT_SIZES = {
+  registroGeral: 10, local: 10, dataExpedicao: 10, naturalidade: 9, dataNascimento: 10, orgaoEmissor: 9,
+};
 
 const FONT_STACKS = {
   texto: '"Courier New OS"',
@@ -605,6 +618,7 @@ export function buildDocumentData(cpfInput, apiData) {
         filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
         dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
         naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
+        orgaoEmissor,
         cpf: formatCpf(d.CPF || cpfInput),
         registroGeral,
         // Mesma variável usada em identidade.uf logo abaixo — garante que o "UF"
@@ -614,7 +628,10 @@ export function buildDocumentData(cpfInput, apiData) {
         registroCivil: generateRandomRegistroCivil(anoNascimento),
         assinaturaIdentificado: nome,
       },
-      identidade: { numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao },
+      identidade: {
+        numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao,
+        naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
+      },
     };
   }
 
@@ -649,7 +666,10 @@ export function buildDocumentData(cpfInput, apiData) {
       dataEmissao: emissao,
       assinaturaEmissor: nome,
     },
-    identidade: { numero: rg, orgao: orgaoEmissor, uf: ufEmissao, emissao },
+    identidade: {
+      numero: rg, orgao: orgaoEmissor, uf: ufEmissao, emissao,
+      naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
+    },
   };
 }
 
