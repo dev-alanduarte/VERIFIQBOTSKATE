@@ -86,7 +86,7 @@ const RG_TEXT_POSITIONS = {
   naturalidade: { x: 318, y: 212 },
   // Sempre logo abaixo de "dataNascimento" (mesmo x, +26px) — mesmo offset
   // calibrado no gerador do servidor (src/services/documentGenerator.js).
-  orgaoEmissor: { x: 198, y: 238 },
+  orgaoEmissor: { x: 198, y: 234 },
   assinaturaIdentificado: { x: 204, y: 273 },
   cpf: { x: 66, y: 374 },
   registroGeral: { x: 48, y: 405 },

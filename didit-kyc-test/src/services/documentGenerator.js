@@ -496,7 +496,7 @@ const RG_LAYOUT_BY_UF = {
 // com o rótulo já impresso no molde), então deriva a posição de cada UF a partir
 // da de dataNascimento já calibrada, em vez de repetir mais um par x/y em cada
 // bloco acima.
-const RG_ORGAO_EMISSOR_Y_OFFSET = 26;
+const RG_ORGAO_EMISSOR_Y_OFFSET = 22;
 Object.values(RG_LAYOUT_BY_UF).forEach((layout) => {
   const dn = layout.textPositions.dataNascimento;
   if (dn) layout.textPositions.orgaoEmissor = { x: dn.x, y: dn.y + RG_ORGAO_EMISSOR_Y_OFFSET };
