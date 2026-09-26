@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   initSchema, registerIpAttempt, startNewDiditBatch, getCurrentDiditBatch,
+  claimDocumentSlot, claimSelfieSlot,
   recordCpfConsulta, recordVerificationStep, recordVerificationFile,
   getLatestVerificationFile, getFullBundle, listApiTokens,
   recordEmailVerificationAttempt, findVerifiedEmail, findRecentCpfConsulta,
@@ -325,11 +326,34 @@ async function performIpCheck(req, { nome, cpfDigits }) {
 }
 
 async function performDocumentVerification({ cpfDigits, nome, front, back, identidade }) {
-  // Usa o lote ATUAL do CPF (resolvido por POST /api/sessao no início do processo)
-  // — não avança um novo aqui. Só reiniciar o processo do zero (novo /api/sessao)
-  // cria um vendor_data novo; reenviar documento dentro do mesmo processo continua
-  // no mesmo lote/vendor_data, que vale também pra selfie logo em seguida.
-  const batch = cpfDigits ? await getCurrentDiditBatch(cpfDigits) : 1;
+  // Documento só pode ser usado UMA vez por lote — exige que POST /api/sessao já
+  // tenha aberto o lote (senão nem existe o que usar) e trava reenvio no mesmo
+  // lote (só um POST /api/sessao novo libera de novo). É isso que garante o
+  // "exatamente 4 sessões por lote" (email + documento + liveness + face match),
+  // em vez de acumular reenvios soltos no mesmo vendor_data.
+  let batch = 1;
+  if (cpfDigits) {
+    const claim = await claimDocumentSlot(cpfDigits);
+    if (!claim.started) {
+      return {
+        blocked: true, httpStatus: 428,
+        body: {
+          error: 'PROCESSO_NAO_INICIADO',
+          message: 'Chame POST /api/sessao antes de enviar o documento — é isso que abre o lote pra esse CPF.',
+        },
+      };
+    }
+    if (claim.alreadyUsed) {
+      return {
+        blocked: true, httpStatus: 409,
+        body: {
+          error: 'DOCUMENTO_JA_ENVIADO_NESTE_LOTE',
+          message: 'Já foi enviado um documento neste lote. Chame POST /api/sessao de novo pra abrir um lote novo antes de reenviar.',
+        },
+      };
+    }
+    batch = claim.batch;
+  }
   const vendorData = buildVendorData(nome, cpfDigits, batch);
 
   // Guarda o que foi enviado (documento gerado/enviado frente/verso) já aqui, antes
@@ -479,6 +503,28 @@ async function performSelfieVerification({
   // O lote/vendor_data já foi resolvido lá no performDocumentVerification dessa
   // mesma tentativa (ou lido do lote atual do CPF, ver /api/selfie) — passive-liveness
   // e face-match abaixo reaproveitam o MESMO vendor_data, sem reservar de novo.
+  // Selfie também só pode ser usada UMA vez por lote (mesma trava do documento).
+  if (cpfDigits) {
+    const claim = await claimSelfieSlot(cpfDigits);
+    if (!claim.started) {
+      return {
+        httpStatus: 428,
+        body: {
+          error: 'PROCESSO_NAO_INICIADO',
+          message: 'Chame POST /api/sessao antes de enviar a selfie — é isso que abre o lote pra esse CPF.',
+        },
+      };
+    }
+    if (claim.alreadyUsed) {
+      return {
+        httpStatus: 409,
+        body: {
+          error: 'SELFIE_JA_ENVIADA_NESTE_LOTE',
+          message: 'Já foi enviada uma selfie neste lote. Chame POST /api/sessao de novo pra abrir um lote novo antes de reenviar.',
+        },
+      };
+    }
+  }
 
   const selfieBlob = new Blob([selfieBuffer], { type: selfieMimetype });
   const filename = selfieOriginalname || 'selfie.jpg';

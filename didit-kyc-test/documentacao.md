@@ -402,11 +402,44 @@ lista infinita de sessões acumuladas do mesmo CPF, ele é dividido em **lotes**
 - `POST /api/document` e `POST /api/selfie` (ou `POST /api/verificacao`, que
   chama os dois por baixo) **não avançam** o lote sozinhos — eles leem o lote
   atual do CPF (o que o último `POST /api/sessao` deixou) e usam esse mesmo
-  `vendor_data` pro documento e pra selfie daquela tentativa. Reenviar o
-  documento ou a selfie sem reiniciar o processo (sem chamar `POST /api/sessao`
-  de novo) continua no mesmo lote.
+  `vendor_data` pro documento e pra selfie daquela tentativa.
 - **O CPF nunca fica bloqueado por causa disso** — não existe um teto de lotes;
   cada reinício simplesmente ganha um número novo, indefinidamente.
+
+### Documento e selfie: exatamente uma vez por lote
+
+Pra garantir que cada lote acumule **exatamente as sessões de uma tentativa**
+(email + documento + até 2 da selfie — liveness e face match), documento e
+selfie só podem ser usados **uma vez cada** por lote:
+
+- Chamar `POST /api/document` ou `POST /api/selfie` **sem nenhum `POST /api/sessao`
+  ter sido feito antes** pra esse CPF (nenhum lote aberto ainda) devolve `428`:
+
+  ```json
+  {
+    "error": "PROCESSO_NAO_INICIADO",
+    "message": "Chame POST /api/sessao antes de enviar o documento — é isso que abre o lote pra esse CPF."
+  }
+  ```
+
+- Chamar `POST /api/document` de novo **no mesmo lote** (documento já enviado
+  ali) devolve `409`:
+
+  ```json
+  {
+    "error": "DOCUMENTO_JA_ENVIADO_NESTE_LOTE",
+    "message": "Já foi enviado um documento neste lote. Chame POST /api/sessao de novo pra abrir um lote novo antes de reenviar."
+  }
+  ```
+
+- O mesmo vale pra `POST /api/selfie`, com `"error": "SELFIE_JA_ENVIADA_NESTE_LOTE"`.
+
+Ou seja: pra reenviar documento ou selfie, é preciso chamar `POST /api/sessao`
+de novo primeiro (abre um lote novo) — não dá pra ficar reenviando dentro do
+mesmo lote indefinidamente. Isso vale pra `POST /api/verificacao` também (ele
+chama `performDocumentVerification`/`performSelfieVerification` por baixo), mas
+na prática não deve travar ali: o gate de email já exige um `POST /api/sessao`
+recente antes, que já abre o lote.
 
 O que isso muda nas checagens de duplicidade:
 
@@ -484,14 +517,15 @@ checagem avulsa.
 Campos: `front` (arquivo, obrigatório), `back` (arquivo, opcional), `cpf`,
 `documentNumber` (aceito por compatibilidade, mas não é mais usado pra nada), `nome`.
 
-- **Não bloqueia mais** um CPF/documento só por já ter sido verificado com sucesso
-  antes — pode reenviar quantas vezes precisar, cada envio é uma nova checagem na
-  Didit.
+- **Não bloqueia mais pra sempre** um CPF/documento só por já ter sido verificado
+  com sucesso antes — mas só aceita **um envio por lote** (ver [Lotes de
+  sessão](#lotes-de-sessão-da-didit-vendor_data) abaixo): exige que
+  `POST /api/sessao` já tenha sido chamado (`428` se não) e bloqueia um segundo
+  envio no mesmo lote (`409`) — chame `POST /api/sessao` de novo pra reenviar.
 - Bloqueia com `409` se a Didit sinalizar `POSSIBLE_DUPLICATED_USER` (esse rosto já
   apareceu em outra sessão de documento) — mas só quando essa outra sessão for de
-  um **CPF diferente**. O mesmo CPF reenviando o documento (inclusive depois de
-  avançar de lote, ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)
-  logo abaixo) não é tratado como duplicidade aqui.
+  um **CPF diferente**. O mesmo CPF reenviando o documento em outro lote não é
+  tratado como duplicidade aqui.
 - Guarda o retrato extraído do documento em memória (até 15 min) para o Face Match
   do passo de selfie.
 
@@ -530,7 +564,10 @@ Campos: `selfie` (arquivo, obrigatório), `cpf`, `nome` — precisam ser os **me
 valores usados em `/api/document` (mesmo `vendorData`, mesmo retrato guardado).
 
 Roda, nessa ordem: Passive Liveness → Face Search → regra de duplicidade facial →
-Face Match.
+Face Match. Assim como `/api/document`, só aceita **um envio por lote** (ver
+[Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) — `428
+PROCESSO_NAO_INICIADO` se nenhum lote foi aberto, `409
+SELFIE_JA_ENVIADA_NESTE_LOTE` se já tiver uma selfie enviada nesse lote.
 
 É a **última etapa do fluxo**, então toda resposta daqui (aprovada, em revisão,
 bloqueada ou com prova de vida reprovada) já vem com `resumoCompleto`: o CPF
@@ -628,7 +665,7 @@ automaticamente no boot (`initSchema()` em `src/db.js`):
 | Tabela | Substitui | Uso |
 |---|---|---|
 | `ip_attempts` | contador em memória anterior | Teto de `IP_CHECK_MAX_ATTEMPTS` tentativas de `/api/ip` por CPF. |
-| `didit_sessions` | não existia | Numera o lote/`vendor_data` atual de cada CPF (ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) — avança a cada `POST /api/sessao`. |
+| `didit_sessions` | não existia | Numera o lote/`vendor_data` atual de cada CPF e trava documento/selfie em um uso por lote (ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) — avança a cada `POST /api/sessao`. |
 | `cpf_consultas` | não existia | Histórico/auditoria de toda consulta feita em `/api/cpf`, `/api/legitimuz` e `/api/consulta` (fornecedor, se encontrou, resposta crua, data). |
 | `api_tokens` | `x-internal-key` fixa (removida) | Credenciais dos clientes da API — um Bearer token por cliente, com hash SHA-256, criação/revogação individual. |
 | `verification_steps` | não existia | Resultado bruto mais recente de `/api/ip`, `/api/document` e `/api/selfie` por CPF — é o que monta o `resumoCompleto` devolvido por `/api/selfie` e `/api/verificacao`. |

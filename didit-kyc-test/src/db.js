@@ -19,16 +19,21 @@ CREATE TABLE IF NOT EXISTS ip_attempts (
 -- Numera os "lotes" de sessão da Didit por CPF (ver buildVendorData em server.js).
 -- Cada vez que a pessoa reinicia o processo do zero (POST /api/sessao — CPF + abrir
 -- verificação de email de novo), o batch avança e o vendor_data ganha um sufixo
--- "-N" novo, pra separar cada tentativa completa no dashboard da Didit. Documento e
--- selfie da MESMA tentativa só leem o batch atual (getCurrentDiditBatch), não
--- avançam — só um reinício de verdade cria um número novo.
+-- "-N" novo, pra separar cada tentativa completa no dashboard da Didit.
+-- document_used/selfie_used travam documento e selfie em UM uso cada por lote —
+-- reenviar sem chamar /api/sessao de novo é bloqueado (ver claimDocumentSlot/
+-- claimSelfieSlot abaixo); zeram de novo a cada avanço de lote.
 CREATE TABLE IF NOT EXISTS didit_sessions (
   cpf_digits TEXT PRIMARY KEY,
   batch INTEGER NOT NULL DEFAULT 1,
+  document_used BOOLEAN NOT NULL DEFAULT false,
+  selfie_used BOOLEAN NOT NULL DEFAULT false,
   last_session_at TIMESTAMPTZ
 );
--- Migração pra quem já tinha a tabela criada antes do conceito de lote existir.
+-- Migrações pra quem já tinha a tabela criada antes desses conceitos existirem.
 ALTER TABLE didit_sessions ADD COLUMN IF NOT EXISTS batch INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE didit_sessions ADD COLUMN IF NOT EXISTS document_used BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE didit_sessions ADD COLUMN IF NOT EXISTS selfie_used BOOLEAN NOT NULL DEFAULT false;
 
 -- Histórico de envios/checagens de código de e-mail — tanto do form custom
 -- (POST /v3/email/send|check, sabe o CPF desde o início) quanto da sessão
@@ -141,10 +146,12 @@ export async function registerIpAttempt(cpfDigits, maxAttempts) {
 // dashboard da Didit, sem o CPF nunca ficar bloqueado.
 export async function startNewDiditBatch(cpfDigits) {
   const { rows } = await pool.query(
-    `INSERT INTO didit_sessions (cpf_digits, batch, last_session_at)
-     VALUES ($1, 1, now())
+    `INSERT INTO didit_sessions (cpf_digits, batch, document_used, selfie_used, last_session_at)
+     VALUES ($1, 1, false, false, now())
      ON CONFLICT (cpf_digits) DO UPDATE SET
        batch = didit_sessions.batch + 1,
+       document_used = false,
+       selfie_used = false,
        last_session_at = now()
      RETURNING batch`,
     [cpfDigits],
@@ -158,6 +165,31 @@ export async function startNewDiditBatch(cpfDigits) {
 export async function getCurrentDiditBatch(cpfDigits) {
   const { rows } = await pool.query('SELECT batch FROM didit_sessions WHERE cpf_digits = $1', [cpfDigits]);
   return rows[0]?.batch || 1;
+}
+
+// Trava documento/selfie em UM uso por lote. `started: false` = nenhum
+// POST /api/sessao foi chamado ainda pra esse CPF (não existe lote pra usar).
+// `alreadyUsed: true` = já tinha um documento/selfie enviado nesse lote — só um
+// POST /api/sessao novo (novo lote) libera de novo. Não é atômico a nível de banco
+// (SELECT + UPDATE separados), mas suficiente aqui: não é um recurso disputado por
+// requisições concorrentes de verdade.
+async function claimSlot(cpfDigits, column) {
+  const { rows } = await pool.query(
+    `SELECT batch, ${column} AS used FROM didit_sessions WHERE cpf_digits = $1`,
+    [cpfDigits],
+  );
+  if (rows.length === 0) return { started: false };
+  if (rows[0].used) return { started: true, alreadyUsed: true, batch: rows[0].batch };
+  await pool.query(`UPDATE didit_sessions SET ${column} = true WHERE cpf_digits = $1`, [cpfDigits]);
+  return { started: true, alreadyUsed: false, batch: rows[0].batch };
+}
+
+export function claimDocumentSlot(cpfDigits) {
+  return claimSlot(cpfDigits, 'document_used');
+}
+
+export function claimSelfieSlot(cpfDigits) {
+  return claimSlot(cpfDigits, 'selfie_used');
 }
 
 export async function recordEmailVerificationAttempt(cpfDigits, email, requestId, status, rawResponse, verified = false) {
