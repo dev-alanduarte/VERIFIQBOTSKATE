@@ -1,10 +1,10 @@
 import { checkCpfLegitimuz } from './legitimuz.js';
 
-// Gate de compliance antes de gerar o documento (CNH/RG): PEP, óbito ou situação
-// cadastral irregular na Receita Federal bloqueia. Usa EXCLUSIVAMENTE a Legitimuz
-// pra decidir os três sinais — a NomadPay já teve casos de dizer que o titular
-// está vivo/regular pra um CPF que a Legitimuz já registra como falecido/
-// irregular, então só a Legitimuz "bate o martelo" aqui, a NomadPay não conta.
+// Gate de compliance antes de gerar o documento (CNH/RG): apenas óbito bloqueia.
+// PEP e situação cadastral irregular são informados mas não bloqueiam. Usa
+// EXCLUSIVAMENTE a Legitimuz pra decidir — a NomadPay já teve casos de dizer que
+// o titular está vivo pra um CPF que a Legitimuz já registra como falecido, então
+// só a Legitimuz "bate o martelo" aqui, a NomadPay não conta.
 //
 // A consulta à Legitimuz é best-effort: se falhar, não estiver configurada
 // (`LEGITIMUZ_API_KEY`), ou não encontrar o CPF, não bloqueia por causa disso —
@@ -33,7 +33,11 @@ export async function evaluateCpfCompliance(cpfDigits, { legitimuzResult: preFet
   const cpfIrregular =
     typeof situacaoCadastral === 'string' && situacaoCadastral.trim().toUpperCase() !== 'REGULAR';
 
-  if (deceased) {
+  const blockDeceased  = process.env.BLOCK_DECEASED      !== 'false';
+  const blockPep       = process.env.BLOCK_PEP            === 'true';
+  const blockIrregular = process.env.BLOCK_CPF_IRREGULAR  === 'true';
+
+  if (deceased && blockDeceased) {
     return {
       blocked: true,
       reason: 'DECEASED',
@@ -42,7 +46,7 @@ export async function evaluateCpfCompliance(cpfDigits, { legitimuzResult: preFet
     };
   }
 
-  if (pep) {
+  if (pep && blockPep) {
     return {
       blocked: true,
       reason: 'PEP',
@@ -51,7 +55,7 @@ export async function evaluateCpfCompliance(cpfDigits, { legitimuzResult: preFet
     };
   }
 
-  if (cpfIrregular) {
+  if (cpfIrregular && blockIrregular) {
     return {
       blocked: true,
       reason: 'CPF_IRREGULAR',
