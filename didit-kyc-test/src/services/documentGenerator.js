@@ -5,7 +5,10 @@
 // exige repetir nos outros dois — não tem import cruzado de propósito (o do
 // navegador roda em <canvas> do DOM, este roda em node-canvas, sem DOM).
 import { createCanvas, loadImage, registerFont } from 'canvas';
+import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { blocoEmissorCnh, drawEmissorRubrica } from '../cnhEmissor.js';
 
 const PUBLIC_DIR = path.join(process.cwd(), 'public');
 
@@ -13,11 +16,31 @@ const PUBLIC_DIR = path.join(process.cwd(), 'public');
 // Uma chamada registerFont() por combinação (arquivo, weight, style) — precisa
 // bater com o que `ctx.font` pede mais abaixo. Ao contrário do navegador (que
 // carrega @font-face sob demanda), aqui é registro único no boot do processo.
-registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/courier-new-os-bold.ttf'), {
-  family: 'Courier New OS', weight: '700',
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/ArialNarrow-Regular.ttf'), {
+  family: 'CnhTexto', weight: '400',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/ArialNarrow-Bold.ttf'), {
+  family: 'CnhTexto', weight: '700',
 });
 registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/arial-mt-pro.otf'), {
-  family: 'Arial MT Pro', weight: '400',
+  family: 'Arial MT Pro', weight: '400', style: 'normal',
+});
+[
+  '/System/Library/Fonts/Supplemental/Times New Roman.ttf',
+  '/Library/Fonts/Times New Roman.ttf',
+].some((timesPath) => {
+  if (!fs.existsSync(timesPath)) return false;
+  registerFont(timesPath, { family: 'Times New Roman', weight: '400', style: 'normal' });
+  return true;
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/DancingScript-Regular.ttf'), {
+  family: 'Dancing Script', weight: '400',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/DancingScript-Regular.ttf'), {
+  family: 'Dancing Script', weight: '700',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/bimbo-trial.ttf'), {
+  family: 'Bimbo', weight: '400',
 });
 registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/bimbo-trial.ttf'), {
   family: 'Bimbo Trial', weight: '400',
@@ -31,16 +54,15 @@ const CANVAS_W = 700;
 const CANVAS_H = 980;
 const RENDER_SCALE = 2;
 
-// O molde de CNH tem uma margem em branco entre "1ª HABILITAÇÃO" e
-// "OBSERVAÇÕES" cujo meio cai perto de 51,94% da altura total (não 50%).
-const SPLIT_RATIO = 0.5194;
+// Molde novo (SENATRAN): frente até a assinatura do portador; verso começa na
+// grade de categorias. O vão cai perto de 51% da altura.
+const SPLIT_RATIO = 0.51;
 
-// Todos os moldes em public/cnhmoldes/ foram normalizados pra "<UF>.jpg" na
-// mesma resolução (1400x1960px) — mesmas coordenadas valem pra todos. SP fica
-// de fora do pool de propósito (o molde não ficou bom o suficiente).
+// Moldes em public/cnhmoldes/ "<UF>.jpg", recortados de
+// GERADORCNH/public/todos os estados/ e normalizados em 1400x1960px.
 const MOLDES_LIST = [
-  'AC', 'AL', 'AP', 'BA', 'CE', 'DF', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB',
-  'PE', 'PI', 'PR', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE',
+  'AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT',
+  'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO',
 ];
 const MOLDES_DISPONIVEIS = new Set(MOLDES_LIST);
 
@@ -53,24 +75,79 @@ function resolveMoldeArquivo(uf) {
 const getMoldePath = (arquivo) => path.join(PUBLIC_DIR, 'cnhmoldes', `${arquivo}.jpg`);
 
 const TEXT_POSITIONS = {
-  nome: { x: 131, y: 144 },
-  docIdentidade: { x: 358, y: 190 },
-  orgaoEmissor: { x: 529, y: 190 },
-  cpf: { x: 356, y: 238 },
-  dataNascimento: { x: 537, y: 238 },
-  filiacao: { x: 355, y: 292 },
-  registro: { x: 174, y: 465 },
-  validade: { x: 364, y: 465 },
-  habilitacao: { x: 520, y: 463 },
-  numeroEspelho: { x: 53, y: 775 },
-  numeroEspelhosegundo: { x: 63, y: 297 },
-  local: { x: 213, y: 812 },
-  dataEmissao: { x: 518, y: 810 },
-  assinaturaEmissor: { x: 216, y: 734 },
+  nome: { x: 72, y: 156 },
+  habilitacao: { x: 556, y: 156 },
+  dataNascimento: { x: 312, y: 195 },
+  dataEmissao: { x: 312, y: 220 },
+  validade: { x: 446, y: 220 },
+  categoria: { x: 618, y: 208 },
+  docIdentidade: { x: 312, y: 248 },
+  cpf: { x: 312, y: 276 },
+  registro: { x: 446, y: 276 },
+  catHab: { x: 618, y: 272 },
+  nacionalidade: { x: 312, y: 312 },
+  filiacao: { x: 312, y: 350 },
+  filiacaoMae: { x: 312, y: 372 },
+  assinaturaPortador: { x: 88, y: 436 },
+  numeroEspelho: { x: 32, y: 178 },
+  numeroEspelhosegundo: { x: 32, y: 638 },
+  dataCatB: { x: 270, y: 642 },
+  dataCatD: { x: 542, y: 552 },
+  local: { x: 118, y: 856 },
+  assinaturaEmissor: { x: 530, y: 758 },
+  nomeEmissor: { x: 590, y: 798 },
+  cargoEmissor: { x: 590, y: 822 },
+  codSeguranca: { x: 528, y: 846 },
+  numeroFormulario: { x: 528, y: 862 },
 };
 
-const IMAGE_POSITION = { x: 10, y: 2, scale: 1, rotate: 0 };
-const PHOTO_BOX = { left: 125, top: 175, width: 200, height: 240 };
+const CNH_RED_FIELDS = new Set(['registro', 'validade', 'catHab']);
+const CNH_BOLD_FIELDS = new Set(['registro', 'validade', 'nomeEmissor', 'cargoEmissor']);
+const CNH_SIGNATURE_FIELDS = new Set(['assinaturaPortador']);
+const CNH_SIGNATURE_MAX_WIDTH = { assinaturaPortador: 205, assinaturaEmissor: 210 };
+const CNH_WRAP_FIELDS = new Set(['nomeEmissor']);
+const CNH_CENTER_FIELDS = new Set(['nomeEmissor', 'cargoEmissor']);
+const CNH_SIGNATURE_FONT = 20;
+const CNH_SIGNATURE_MIN_FONT = 8;
+const SIGNATURE_INK = '#2a2926';
+const CNH_FIELD_FONT_SIZES = {
+  nome: 17, habilitacao: 17, dataNascimento: 17, dataEmissao: 17, validade: 17,
+  categoria: 34, docIdentidade: 17, cpf: 17, registro: 17, catHab: 24,
+  nacionalidade: 17, filiacao: 17, filiacaoMae: 17, local: 17,
+  dataCatB: 16, dataCatD: 16, codSeguranca: 15, numeroFormulario: 15,
+  numeroEspelho: 32, numeroEspelhosegundo: 32,
+  nomeEmissor: 10, cargoEmissor: 9,
+};
+
+const IMAGE_POSITION = { x: 0, y: 0, scale: 1, rotate: 0 };
+const PHOTO_BOX = { left: 102, top: 190, width: 164, height: 234 };
+const PHOTO_BLUR = 'blur(0.1px)';
+const PHOTO_OPACITY = 0.75;
+
+const CNH_CONFIG_DIR = path.join(process.cwd(), 'GERADORCNH', 'public', 'cnhconfig');
+const cnhLayoutCache = new Map();
+
+async function loadCnhLayout(uf) {
+  const sigla = String(uf || 'DF').toUpperCase();
+  if (cnhLayoutCache.has(sigla)) return cnhLayoutCache.get(sigla);
+  let layout = {
+    textPositions: { ...TEXT_POSITIONS },
+    imagePosition: { ...IMAGE_POSITION },
+  };
+  const file = path.join(CNH_CONFIG_DIR, `config${sigla}.js`);
+  try {
+    const mod = await import(pathToFileURL(file).href);
+    const cfg = mod.default || {};
+    layout = {
+      textPositions: { ...TEXT_POSITIONS, ...cfg.textPositions },
+      imagePosition: { ...IMAGE_POSITION, ...cfg.imgPos },
+    };
+  } catch (error) {
+    console.warn(`CNH config ${sigla} não carregou (${file}):`, error.message);
+  }
+  cnhLayoutCache.set(sigla, layout);
+  return layout;
+}
 
 // ===================== RG (Carteira de Identidade) =====================
 const RG_CANVAS_W = 487;
@@ -511,18 +588,26 @@ const RG_FIELD_FONT_SIZES = {
 };
 
 const FONT_STACKS = {
-  texto: '"Courier New OS"',
-  espelho: '"Arial MT Pro"',
-  assinatura: '"Bimbo Trial"',
+  texto: '"CnhTexto"',
+  espelho: '"Times New Roman", Times, serif',
+  assinatura: '"Dancing Script"',
+  rgAssinatura: '"Bimbo"',
   rgTexto: '"Segoe UI RG"',
 };
+
+const CNH_LETTER_SPACING = -0.8;
+const ESPELHO_LETTER_SPACING = 0.6;
+const ESPELHO_INK = '#5a554e';
+const CNH_INK_COLOR = 'rgba(20, 20, 20, 0.58)';
+const CNH_RED_INK = 'rgba(220, 38, 38, 0.92)';
+const CNH_INK_BLUR = 'blur(0.4px)';
 
 const ORGAOS_EMISSORES = ['SSP', 'DETRAN'];
 // Só pro RG (a CNH usa ORGAOS_EMISSORES acima) — sorteado quando a NomadPay não
 // tem ORGAO_EMISSOR real pra esse CPF.
 const RG_ORGAOS_EMISSORES = ['SSP', 'SDS', 'SESP', 'SEJUSP', 'PC'];
 
-const MAX_NOME_LENGTH = 33;
+const MAX_NOME_LENGTH = 42;
 const truncateNome = (nome) => {
   const value = String(nome || '').trim();
   if (value.length <= MAX_NOME_LENGTH) return value;
@@ -530,6 +615,24 @@ const truncateNome = (nome) => {
   const lastSpace = sliced.lastIndexOf(' ');
   return (lastSpace > 0 ? sliced.slice(0, lastSpace) : sliced).trimEnd();
 };
+
+const NOME_PARTICULAS = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'di', 'del']);
+function formatAssinatura(nome) {
+  return String(nome || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word, i) => {
+      if (i > 0 && NOME_PARTICULAS.has(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(' ');
+}
+
+function formatRgAssinatura(nome) {
+  return String(nome || '').trim().toLowerCase();
+}
 
 function generateRandomRG() {
   const num = Math.floor(Math.random() * 10000000).toString().padStart(7, '0');
@@ -554,6 +657,52 @@ function getRandomOrgao() {
 
 function getRandomRgOrgao() {
   return RG_ORGAOS_EMISSORES[Math.floor(Math.random() * RG_ORGAOS_EMISSORES.length)];
+}
+
+function firstValue(obj, keys, fallback = '') {
+  for (const key of keys) {
+    const value = obj?.[key];
+    if (value != null && String(value).trim() && String(value).trim() !== 'SEM RESULTADO') {
+      return String(value).trim();
+    }
+  }
+  return fallback;
+}
+
+function addYearsMinusOneDay(dateStr, years) {
+  const match = String(dateStr).match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!match) return '';
+  const date = new Date(Number(match[3]) + years, Number(match[2]) - 1, Number(match[1]));
+  date.setDate(date.getDate() - 1);
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}/${date.getFullYear()}`;
+}
+
+function formatNaturalidade(d, endereco, ufCnh) {
+  const raw = firstValue(
+    d,
+    ['NATURALIDADE', 'CIDADE_NASCIMENTO', 'MUNICIPIO_NASCIMENTO', 'NASC_CIDADE'],
+    endereco?.CIDADE || '',
+  );
+  if (!raw) return ufCnh || '';
+  const upper = raw.toUpperCase().replace(/\s+/g, ' ').trim();
+  if (upper.includes('/')) return upper;
+  const ufNasc = firstValue(d, ['UF_NASCIMENTO', 'NATURALIDADE_UF'], ufCnh);
+  const city = upper.replace(/\s*-\s*[A-Z]{2}$/, '');
+  return ufNasc ? `${city}/${ufNasc}` : city;
+}
+
+function parseCategorias(cnh) {
+  const raw = firstValue(cnh, ['CATEGORIA', 'CAT', 'CATEGORIA_ATUAL', 'CAT_HAB', 'CATEGORIAS'], 'B');
+  const letters = [...new Set(String(raw).toUpperCase().replace(/[^A-E]/g, '').split(''))];
+  const categoria = letters[letters.length - 1] || 'B';
+  const catHab = letters[0] || categoria;
+  return { categoria, catHab, letters };
+}
+
+function nacionalidadeFrom(d) {
+  return String(d.SEXO || '').toUpperCase().startsWith('F') ? 'BRASILEIRA' : 'BRASILEIRO';
 }
 
 function formatCpf(value) {
@@ -633,7 +782,7 @@ export function buildDocumentData(cpfInput, apiData) {
         local: ufEmissao,
         dataExpedicao,
         registroCivil: generateRandomRegistroCivil(anoNascimento),
-        assinaturaIdentificado: nome,
+        assinaturaIdentificado: formatRgAssinatura(nome),
       },
       identidade: {
         numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao,
@@ -649,35 +798,97 @@ export function buildDocumentData(cpfInput, apiData) {
   // Mesma variável usada em identidade.uf logo abaixo — garante que o "SSP/UF"
   // impresso na CNH bata com o que volta em resumoCompleto.
   const emissor = `${orgaoEmissor}/${ufEmissao}`;
-  const emissao =
-    cnh.DATA_EMISSAO && cnh.DATA_EMISSAO !== 'SEM RESULTADO' ? cnh.DATA_EMISSAO : generateRandomDate(2021, 2025);
-  const habilitacao = generateRandomDate(2011, 2016);
+  const nasc = firstValue(d, ['NASC'], '01/01/1990');
+  const naturalidade = formatNaturalidade(d, endereco, ufCnh);
+  const emissao = firstValue(cnh, ['DATA_EMISSAO'], generateRandomDate(2021, 2025));
+  const validade = firstValue(cnh, ['DATA_VALIDADE', 'VALIDADE'], addYearsMinusOneDay(emissao, 10) || '01/01/2030');
+  const habilitacao = firstValue(
+    cnh,
+    ['DATA_PRIMEIRA_HABILITACAO', 'PRIMEIRA_HABILITACAO', 'DATA_HABILITACAO'],
+    generateRandomDate(2011, 2016),
+  );
+  const { categoria, catHab, letters } = parseCategorias(cnh);
   const espelho = generateRandomEspelho();
+  const mae = firstValue(d, ['NOME_MAE', 'NOME_DA_MAE', 'MAE'], 'NOME DA MÃE NÃO ENCONTRADO');
+  const localCnh = endereco ? `${String(endereco.CIDADE).toUpperCase()}, ${ufCnh}` : 'BRASÍLIA, DF';
 
   return {
     documentType: 'cnh',
     moldeArquivo: resolveMoldeArquivo(ufCnh),
     formData: {
       nome,
-      docIdentidade: rg,
-      orgaoEmissor: emissor,
+      docIdentidade: `${rg} ${emissor}`,
       cpf: formatCpf(d.CPF || cpfInput),
-      dataNascimento: d.NASC || '01/01/1990',
-      filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
+      dataNascimento: naturalidade ? `${nasc} ${naturalidade}` : nasc,
+      filiacao: mae,
       registro: cnh.NUMERO_CNH || '0000000000',
-      validade: '01/01/2030',
+      validade,
       habilitacao,
+      categoria: '',
+      catHab,
+      nacionalidade: nacionalidadeFrom(d),
       numeroEspelho: espelho,
       numeroEspelhosegundo: espelho,
-      local,
+      local: localCnh,
       dataEmissao: emissao,
-      assinaturaEmissor: nome,
+      dataCatB: letters.includes('B') ? validade : '',
+      dataCatD: letters.includes('D') ? validade : '',
+      assinaturaPortador: formatAssinatura(nome),
+      ...blocoEmissorCnh(ufCnh),
+      codSeguranca: String(Math.floor(10000000000 + Math.random() * 90000000000)),
+      numeroFormulario: `${ufCnh}${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`,
     },
     identidade: {
       numero: rg, orgao: orgaoEmissor, uf: ufEmissao, emissao,
       naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
     },
   };
+}
+
+function signatureHandFeel(text) {
+  let h = 0;
+  for (const ch of String(text)) h = (h * 33 + ch.charCodeAt(0)) >>> 0;
+  const deg = -2.2 - (h % 11) / 10;
+  return {
+    rotate: (deg * Math.PI) / 180,
+    scaleX: 0.97 + (h % 7) / 100,
+    scaleY: 0.93 + ((h >> 4) % 9) / 100,
+  };
+}
+
+function drawHandSignature(ctx, value, x, y, fontFamily, fontSize) {
+  const signed = formatAssinatura(value);
+  const feel = signatureHandFeel(signed);
+  ctx.save();
+  ctx.fillStyle = SIGNATURE_INK;
+  ctx.font = `normal 700 ${fontSize}px ${fontFamily}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.translate(x, y);
+  ctx.rotate(feel.rotate);
+  ctx.scale(feel.scaleX, feel.scaleY);
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
+  ctx.lineWidth = Math.max(0.6, fontSize * 0.045);
+  ctx.strokeStyle = SIGNATURE_INK;
+  ctx.strokeText(signed, 0, 0);
+  ctx.fillText(signed, 0, 0);
+  ctx.restore();
+}
+
+function fitSignatureSize(ctx, text, fontFamily, maxWidth, weight = 700, maxSize = CNH_SIGNATURE_FONT) {
+  let size = maxSize;
+  while (size > CNH_SIGNATURE_MIN_FONT) {
+    ctx.font = `normal ${weight} ${size}px ${fontFamily}`;
+    if (ctx.measureText(text).width <= maxWidth) return size;
+    size -= 0.25;
+  }
+  ctx.font = `normal ${weight} ${CNH_SIGNATURE_MIN_FONT}px ${fontFamily}`;
+  return CNH_SIGNATURE_MIN_FONT;
+}
+
+function fitCnhSignatureSize(ctx, text, fontFamily, maxWidth) {
+  return fitSignatureSize(ctx, text, fontFamily, maxWidth, 700, CNH_SIGNATURE_FONT);
 }
 
 function wrapText(ctx, text, maxWidth) {
@@ -687,6 +898,60 @@ function wrapText(ctx, text, maxWidth) {
   words.forEach((word) => {
     const test = line ? `${line} ${word}` : word;
     if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = test;
+    }
+  });
+  if (line) lines.push(line);
+  return lines;
+}
+
+function measureCnhText(ctx, text) {
+  if (!text) return 0;
+  let width = 0;
+  for (const ch of text) width += ctx.measureText(ch).width;
+  return width + CNH_LETTER_SPACING * Math.max(0, [...text].length - 1);
+}
+
+function fillCnhText(ctx, text, x, y, strokeWidth = 0) {
+  let cx = x;
+  for (const ch of text) {
+    if (strokeWidth > 0) {
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      ctx.lineWidth = strokeWidth;
+      ctx.strokeStyle = ctx.fillStyle;
+      ctx.strokeText(ch, cx, y);
+    }
+    ctx.fillText(ch, cx, y);
+    cx += ctx.measureText(ch).width + CNH_LETTER_SPACING;
+  }
+}
+
+function measureEspelhoText(ctx, text) {
+  if (!text) return 0;
+  let width = 0;
+  for (const ch of text) width += ctx.measureText(ch).width;
+  return width + ESPELHO_LETTER_SPACING * Math.max(0, [...text].length - 1);
+}
+
+function fillEspelhoText(ctx, text, x, y) {
+  let cx = x;
+  for (const ch of text) {
+    ctx.fillText(ch, cx, y);
+    cx += ctx.measureText(ch).width + ESPELHO_LETTER_SPACING;
+  }
+}
+
+function wrapCnhText(ctx, text, maxWidth) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  words.forEach((word) => {
+    const test = line ? `${line} ${word}` : word;
+    if (line && measureCnhText(ctx, test) > maxWidth) {
       lines.push(line);
       line = word;
     } else {
@@ -713,6 +978,8 @@ function drawPhoto(ctx, photo, box, imgPos) {
   ctx.beginPath();
   ctx.rect(-box.width / 2, -box.height / 2, box.width, box.height);
   ctx.clip();
+  ctx.filter = PHOTO_BLUR;
+  ctx.globalAlpha = PHOTO_OPACITY;
 
   const boxRatio = box.width / box.height;
   const imgRatio = photo.width / photo.height;
@@ -729,6 +996,7 @@ function drawPhoto(ctx, photo, box, imgPos) {
 }
 
 async function renderDocumentoCanvas(formData, moldeArquivo, photo) {
+  const { textPositions, imagePosition } = await loadCnhLayout(moldeArquivo);
   const canvas = createCanvas(CANVAS_W * RENDER_SCALE, CANVAS_H * RENDER_SCALE);
   const ctx = canvas.getContext('2d');
   ctx.scale(RENDER_SCALE, RENDER_SCALE);
@@ -736,52 +1004,72 @@ async function renderDocumentoCanvas(formData, moldeArquivo, photo) {
   const bg = await loadImage(getMoldePath(moldeArquivo));
   ctx.drawImage(bg, 0, 0, CANVAS_W, CANVAS_H);
 
-  if (photo) drawPhoto(ctx, photo, PHOTO_BOX, IMAGE_POSITION);
+  if (photo) drawPhoto(ctx, photo, PHOTO_BOX, imagePosition);
 
-  Object.keys(TEXT_POSITIONS).forEach((field) => {
-    const pos = TEXT_POSITIONS[field];
+  Object.keys(textPositions).forEach((field) => {
+    const pos = textPositions[field];
     const value = String(formData[field] ?? '');
     if (!pos || !value) return;
 
     const isVertical = field === 'numeroEspelho' || field === 'numeroEspelhosegundo';
-    const isRed = field === 'registro' || field === 'validade';
-    const isSignature = field === 'assinaturaEmissor';
-    const isWrapping = field === 'filiacao';
+    const isRed = CNH_RED_FIELDS.has(field);
+    const isSignature = CNH_SIGNATURE_FIELDS.has(field);
+    const isWrapping = CNH_WRAP_FIELDS.has(field);
 
-    const fontSize = isVertical ? 26 : 19;
-    const fontWeight = isVertical || isSignature ? 400 : 700;
-    const fontStyle = isVertical ? 'italic' : 'normal';
-    const fontFamily = isVertical ? FONT_STACKS.espelho : isSignature ? FONT_STACKS.assinatura : FONT_STACKS.texto;
+    const isEmissorRubrica = field === 'assinaturaEmissor';
+    const isCenter = CNH_CENTER_FIELDS.has(field);
 
-    ctx.fillStyle = isRed ? '#dc2626' : '#000000';
+    const fontSize = isSignature ? CNH_SIGNATURE_FONT : (CNH_FIELD_FONT_SIZES[field] || 14);
+    const fontWeight = CNH_BOLD_FIELDS.has(field) ? 700 : 400;
+    const fontStyle = 'normal';
+    const fontFamily = isSignature
+      ? FONT_STACKS.assinatura
+      : isVertical
+        ? FONT_STACKS.espelho
+        : FONT_STACKS.texto;
+    const strokeWidth = 0;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.filter = CNH_INK_BLUR;
+    ctx.fillStyle = isVertical ? ESPELHO_INK : isRed ? CNH_RED_INK : CNH_INK_COLOR;
     ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
-    ctx.textAlign = 'left';
+    ctx.textAlign = isCenter ? 'center' : 'left';
 
     if (isVertical) {
-      const columnHeight = ctx.measureText(value).width;
+      const columnHeight = measureEspelhoText(ctx, value);
       ctx.save();
       ctx.textBaseline = 'top';
       ctx.translate(pos.x, pos.y + columnHeight);
       ctx.rotate(-Math.PI / 2);
-      ctx.fillText(value, 0, 0);
+      fillEspelhoText(ctx, value, 0, 0);
       ctx.restore();
+    } else if (isEmissorRubrica) {
+      drawEmissorRubrica(ctx, value, pos.x, pos.y, SIGNATURE_INK);
     } else if (isWrapping) {
       ctx.textBaseline = 'top';
-      const maxWidthPx = ctx.measureText('0').width * 20;
-      const lineHeight = fontSize * 1.25;
-      wrapText(ctx, value, maxWidthPx).forEach((line, i) => {
-        ctx.fillText(line, pos.x, pos.y + i * lineHeight);
+      const maxWidthPx = field === 'nomeEmissor' ? 210 : 300;
+      const lineHeight = fontSize * 1.15;
+      wrapCnhText(ctx, value, maxWidthPx).forEach((line, i) => {
+        if (isCenter) ctx.fillText(line, pos.x, pos.y + i * lineHeight);
+        else fillCnhText(ctx, line, pos.x, pos.y + i * lineHeight, strokeWidth);
       });
     } else if (isSignature) {
+      const maxWidth = CNH_SIGNATURE_MAX_WIDTH[field] ?? 205;
+      const fitted = fitCnhSignatureSize(ctx, value, fontFamily, maxWidth);
+      ctx.font = `normal 700 ${fitted}px ${fontFamily}`;
       const metrics = ctx.measureText(value);
-      const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.7;
-      const leading = fontSize * 0.12;
-      ctx.textBaseline = 'alphabetic';
-      ctx.fillText(value, pos.x, pos.y + ascent + leading);
-    } else {
+      const ascent = metrics.actualBoundingBoxAscent || fitted * 0.7;
+      const leading = fitted * 0.12;
+      drawHandSignature(ctx, value, pos.x, pos.y + ascent + leading, fontFamily, fitted);
+    } else if (isCenter) {
       ctx.textBaseline = 'top';
       ctx.fillText(value, pos.x, pos.y);
+    } else {
+      ctx.textBaseline = 'top';
+      fillCnhText(ctx, value, pos.x, pos.y, strokeWidth);
     }
+    ctx.restore();
   });
 
   return canvas;
@@ -859,7 +1147,7 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
 
     const fontSize = RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
     const fontWeight = isSignature ? 400 : 700;
-    const fontFamily = isSignature ? FONT_STACKS.assinatura : FONT_STACKS.rgTexto;
+    const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : FONT_STACKS.rgTexto;
 
     // globalCompositeOperation "multiply" e ctx.filter blur "normal" (0.4px)
     // foram testados e descartados: no node-canvas (Cairo), qualquer um dos
@@ -898,18 +1186,15 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
         erode((stroke) => (stroke ? ctx.strokeText(line, pos.x, y) : ctx.fillText(line, pos.x, y)));
       });
     } else if (isSignature) {
-      // No node-canvas (Cairo), TextMetrics.actualBoundingBoxAscent NÃO mede o
-      // contorno real da tinta (como no navegador) — devolve sempre ≈fontSize,
-      // sem relação com o quanto a fonte cursiva "Bimbo Trial" realmente sobe
-      // acima da baseline. Usar esse valor (como GERADORCNH faz, calibrado só
-      // pro navegador) deixa a assinatura fora de posição aqui. Substituído por
-      // um multiplicador calibrado visualmente contra a referência do
-      // navegador (GERADORCNH, "salvar documento").
+      const signed = formatRgAssinatura(value);
       const leading = fontSize * 0.12;
       const ascent = fontSize * 1.3;
-      ctx.font = `${fontWeight} ${fontSize + 5}px ${fontFamily}`;
+      const maxSize = 22;
+      const maxWidth = 200;
+      const fitted = fitSignatureSize(ctx, signed, fontFamily, maxWidth, 400, maxSize);
+      ctx.font = `normal 400 ${fitted}px ${fontFamily}`;
       ctx.textBaseline = 'alphabetic';
-      ctx.fillText(value, pos.x, pos.y + ascent + leading);
+      ctx.fillText(signed, pos.x, pos.y + ascent + leading);
     } else {
       ctx.textBaseline = 'top';
       erode((stroke) => (stroke ? ctx.strokeText(value, pos.x, pos.y) : ctx.fillText(value, pos.x, pos.y)));

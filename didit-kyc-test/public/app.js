@@ -17,7 +17,7 @@ async function request(url, options = {}) {
   const response = await fetch(url, { ...options, headers });
   const data = await response.json();
   if (!response.ok) {
-    const error = new Error(data.error || data.message || JSON.stringify(data));
+    const error = new Error(data.error || data.erro || data.message || JSON.stringify(data));
     error.status = response.status;
     error.data = data;
     throw error;
@@ -37,13 +37,25 @@ $("cpf").addEventListener("input", (event) => {
   event.target.value = formatCpf(event.target.value);
 });
 
-function fileToDataUrl(file) {
+function blobToDataUrl(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = reject;
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
   });
+}
+
+function showRosto(rosto) {
+  const wrap = $("rosto-wrap");
+  const img = $("rosto-preview");
+  if (!rosto?.url) {
+    wrap.style.display = "none";
+    img.removeAttribute("src");
+    return;
+  }
+  img.src = rosto.url;
+  wrap.style.display = "";
 }
 
 // Preenchido pela etapa 1 (CPF) e reaproveitado pelas etapas seguintes — email
@@ -84,7 +96,8 @@ function restorePending() {
     unlock("email-step");
     if (verifiedEmail) {
       show("email-result", `✅ Email confirmado: ${verifiedEmail}`);
-      unlock("document-step");
+      showRosto(pendingCpf.rosto);
+      if (pendingCpf.rosto?.url) unlock("document-step");
     } else if (loadStoredSession()?.sessionId) {
       // Já tinha aberto a verificação antes do refresh — mostra o botão de
       // confirmar direto, em vez de fazer clicar em "Abrir verificação" nada à toa
@@ -100,6 +113,7 @@ function restorePending() {
 function clearPending() {
   pendingCpf = null;
   verifiedEmail = null;
+  showRosto(null);
   try {
     localStorage.removeItem(PENDING_STORAGE_KEY);
   } catch {
@@ -118,27 +132,21 @@ $("cpf-form").addEventListener("submit", async (event) => {
   $("email-step").classList.add("locked");
   $("document-step").classList.add("locked");
   $("send-step").classList.add("locked");
+  showRosto(null);
   try {
     const cpfDigits = $("cpf").value.replace(/\D/g, "");
     if (cpfDigits.length !== 11) throw new Error("CPF inválido.");
 
-    let apiData = null;
-    try {
-      apiData = await request(`/api/cpf?cpf=${cpfDigits}`);
-    } catch (error) {
-      // PEP ou óbito: interrompe o fluxo, não segue com dados de fallback.
-      if (error.data?.status === "blocked") throw error;
-      // outros erros (CPF não encontrado, serviço fora): segue com dados aleatórios
-      // de fallback (mesmo comportamento do gerador de CNH lá na frente).
-    }
+    const apiData = await request(`/api/cpf?cpf=${cpfDigits}`);
+    const dados = apiData?.data?.pessoa?.dados || {};
+    const nome = dados.NOME;
 
-    const nome = apiData?.data?.pessoa?.dados?.NOME;
     pendingCpf = { cpfDigits, apiData, nome };
     savePending();
-    show("cpf-result", apiData ? { nome: nome || "(não encontrado nos dados)" } : "CPF não encontrado — vai seguir com dados de teste.");
+    show("cpf-result", { nome: nome || "(não encontrado nos dados)" });
     unlock("email-step");
   } catch (error) {
-    show("cpf-result", error.message, false);
+    show("cpf-result", error.data?.erro || error.data?.message || error.message, false);
   } finally {
     button.disabled = false;
   }
@@ -214,6 +222,23 @@ $("email-form").addEventListener("submit", async (event) => {
   }
 });
 
+async function gerarRostoDoCadastro() {
+  const dados = pendingCpf?.apiData?.data?.pessoa?.dados || {};
+  const nascimento = dados.NASC && dados.NASC !== "SEM RESULTADO" ? dados.NASC : undefined;
+  const sexoBruto = dados.SEXO && dados.SEXO !== "SEM RESULTADO" ? String(dados.SEXO).trim() : undefined;
+  const sexo = /^(f|m|i|feminino|masculino|indefinido|mulher|homem)$/i.test(sexoBruto || "")
+    ? sexoBruto
+    : undefined;
+  const rosto = await request("/api/gerar-rosto", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nascimento, sexo }),
+  });
+  pendingCpf = { ...pendingCpf, rosto };
+  savePending();
+  showRosto(rosto);
+  return rosto;
+}
 $("email-confirm-button").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
@@ -223,19 +248,27 @@ $("email-confirm-button").addEventListener("click", async (event) => {
     if (!stored?.sessionId) throw new Error('Nenhuma verificação pendente. Clique em "Abrir verificação" antes.');
 
     const result = await request(`/api/sessao/${stored.sessionId}`);
-    // Aprovada ou não, essa sessão específica já deu no que tinha que dar — limpa o
-    // cache pra um novo clique em "Abrir verificação" gerar uma sessão nova em vez
-    // de reabrir a mesma (declinada/expirada).
-    clearStoredSession();
-    if (result.emailStatus !== "Approved") throw new Error(`Email com status ${result.emailStatus}.`);
+    if (result.emailStatus !== "Approved") {
+      clearStoredSession();
+      throw new Error(`Email com status ${result.emailStatus}.`);
+    }
 
     verifiedEmail = result.email;
     savePending();
+    show("email-result", `✅ Email confirmado: ${result.email}. Gerando foto 3x4…`);
+
+    const rosto = pendingCpf.rosto?.url ? pendingCpf.rosto : await gerarRostoDoCadastro();
+    // Só descarta a sessão da Didit depois da foto — se a OpenAI falhar, o mesmo
+    // clique em "Já verifiquei" tenta de novo sem criar outra sessão paga.
+    clearStoredSession();
     $("email-confirm-button").style.display = "none";
-    show("email-result", `✅ Email confirmado: ${result.email}`);
+    show("email-result", {
+      email: result.email,
+      caracteristicas: rosto.caracteristicas,
+    });
     unlock("document-step");
   } catch (error) {
-    show("email-result", error.message, false);
+    show("email-result", error.data?.erro || error.data?.message || error.message, false);
   } finally {
     button.disabled = false;
   }
@@ -251,7 +284,7 @@ $("document-form").addEventListener("submit", async (event) => {
   const button = event.submitter;
   button.disabled = true;
   $("preview-wrap").style.display = "none";
-  show("generate-result", "Consultando CPF…");
+  show("generate-result", "Gerando documento…");
   pendingDocumento = null;
   $("send-step").classList.add("locked");
   for (const id of ["document-result", "selfie-result", "final-result"]) {
@@ -262,19 +295,27 @@ $("document-form").addEventListener("submit", async (event) => {
   try {
     if (!pendingCpf) throw new Error("Consulte o CPF (etapa 1) antes.");
     if (!verifiedEmail) throw new Error("Confirme o email (etapa 2) antes de gerar o documento.");
-    const { cpfDigits, apiData } = pendingCpf;
-    const fotoFile = $("foto").files?.[0];
-    if (!fotoFile) throw new Error("Selecione uma foto.");
+    if (!pendingCpf.rosto?.url) throw new Error("A foto 3x4 ainda não foi gerada.");
+    const { cpfDigits, apiData, rosto } = pendingCpf;
 
     show("generate-result", "Gerando documento…");
-    const photoDataUrl = await fileToDataUrl(fotoFile);
+    const fotoRes = await fetch(rosto.url);
+    const fotoBlob = await fotoRes.blob();
+    const photoDataUrl = await blobToDataUrl(fotoBlob);
     const { frenteBlob, versoBlob, formData, documentType } = await generateDocumentoImages(cpfDigits, apiData, photoDataUrl);
 
     $("preview-frente").src = URL.createObjectURL(frenteBlob);
     $("preview-verso").src = URL.createObjectURL(versoBlob);
     $("preview-wrap").style.display = "block";
 
-    pendingDocumento = { cpfDigits, fotoFile, frenteBlob, versoBlob, formData, documentType };
+    pendingDocumento = {
+      cpfDigits,
+      fotoBlob,
+      frenteBlob,
+      versoBlob,
+      formData,
+      documentType,
+    };
 
     show("generate-result", { tipo: documentType === "rg" ? "RG" : "CNH", nome: formData.nome });
     unlock("send-step");
@@ -295,7 +336,7 @@ $("send-button").addEventListener("click", async (event) => {
   }
 
   try {
-    const { cpfDigits, fotoFile, frenteBlob, versoBlob, formData } = pendingDocumento;
+    const { cpfDigits, fotoBlob, frenteBlob, versoBlob, formData } = pendingDocumento;
 
     // 1) Documento (checagem de IP via ip/risk/ removida do ciclo — a Device & IP
     // Analysis já vem coberta pela sessão hospedada de email, etapa 2).
@@ -320,7 +361,7 @@ $("send-button").addEventListener("click", async (event) => {
     // 3) Reusa a mesma foto enviada como selfie (prova de vida + face match)
     show("selfie-result", "Verificando selfie…");
     const selfieForm = new FormData();
-    selfieForm.append("selfie", fotoFile, fotoFile.name || "selfie.jpg");
+    selfieForm.append("selfie", fotoBlob, "selfie.jpg");
     selfieForm.append("cpf", cpfDigits);
     selfieForm.append("nome", formData.nome || "");
     // Qualquer erro aqui (prova de vida reprovada, rosto duplicado etc.) só mostra

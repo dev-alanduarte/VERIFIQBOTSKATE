@@ -10,7 +10,7 @@
 <body>
   <main>
     <h1>Verificação automática</h1>
-    <p class="intro">CPF (consulta os dados) → confirma o email → foto (gera o documento) → confere a prévia → envia IP e documento juntos para a Didit → selfie automática.</p>
+    <p class="intro">CPF → confirma o email → gera a foto 3x4 → gera o documento → envia documento e selfie para a Didit.</p>
 
     <section id="cpf-step">
       <div class="title"><span>1</span><h2>CPF</h2></div>
@@ -27,13 +27,15 @@
         <button id="email-start-button">Abrir verificação (nova aba)</button>
       </form>
       <button id="email-confirm-button" style="display:none">Já verifiquei — confirmar</button>
+      <div id="rosto-wrap" style="display:none">
+        <img id="rosto-preview" alt="Foto 3x4" width="177" height="236">
+      </div>
       <pre id="email-result"></pre>
     </section>
 
     <section id="document-step" class="locked">
-      <div class="title"><span>3</span><h2>Foto</h2></div>
+      <div class="title"><span>3</span><h2>Documento</h2></div>
       <form id="document-form">
-        <label>Foto (rosto)<input name="foto" id="foto" type="file" accept="image/*" capture="user" required></label>
         <button>Gerar documento</button>
       </form>
       <div id="preview-wrap" style="display:none">

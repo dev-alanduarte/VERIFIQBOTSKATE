@@ -1,24 +1,107 @@
-// Config de layout da CNH para o estado RO.
-// Seed copiado dos valores padrão de public/config.json (textPositions/imgPos) —
-// ainda não calibrado especificamente pro molde de RO. Ajuste e salve pelo
-// botão de config do estado no layout.
 export default {
-  uf: "RO",
-  textPositions: {
-    nome: { x: 131, y: 144 },
-    docIdentidade: { x: 358, y: 190 },
-    orgaoEmissor: { x: 529, y: 190 },
-    cpf: { x: 356, y: 238 },
-    dataNascimento: { x: 537, y: 238 },
-    filiacao: { x: 355, y: 292 },
-    registro: { x: 174, y: 465 },
-    validade: { x: 364, y: 465 },
-    habilitacao: { x: 520, y: 463 },
-    numeroEspelho: { x: 53, y: 775 },
-    numeroEspelhosegundo: { x: 63, y: 297 },
-    local: { x: 213, y: 812 },
-    dataEmissao: { x: 518, y: 810 },
-    assinaturaEmissor: { x: 216, y: 734 },
+  "uf": "RO",
+  "textPositions": {
+    "nome": {
+      "x": 123,
+      "y": 138
+    },
+    "habilitacao": {
+      "x": 562,
+      "y": 135
+    },
+    "dataNascimento": {
+      "x": 315,
+      "y": 175
+    },
+    "dataEmissao": {
+      "x": 315,
+      "y": 214
+    },
+    "validade": {
+      "x": 454,
+      "y": 214
+    },
+    "categoria": {
+      "x": 618,
+      "y": 208
+    },
+    "docIdentidade": {
+      "x": 311,
+      "y": 255
+    },
+    "cpf": {
+      "x": 311,
+      "y": 293
+    },
+    "registro": {
+      "x": 464,
+      "y": 293
+    },
+    "catHab": {
+      "x": 604,
+      "y": 288
+    },
+    "nacionalidade": {
+      "x": 314,
+      "y": 333
+    },
+    "filiacao": {
+      "x": 309,
+      "y": 376
+    },
+    "filiacaoMae": {
+      "x": 312,
+      "y": 372
+    },
+    "assinaturaPortador": {
+      "x": 101,
+      "y": 461
+    },
+    "numeroEspelho": {
+      "x": 51,
+      "y": 311
+    },
+    "numeroEspelhosegundo": {
+      "x": 48,
+      "y": 783
+    },
+    "dataCatB": {
+      "x": 270,
+      "y": 594
+    },
+    "dataCatD": {
+      "x": 542,
+      "y": 552
+    },
+    "local": {
+      "x": 124,
+      "y": 875
+    },
+    "assinaturaEmissor": {
+      "x": 527,
+      "y": 778
+    },
+    "nomeEmissor": {
+      "x": 579,
+      "y": 802
+    },
+    "cargoEmissor": {
+      "x": 577,
+      "y": 819
+    },
+    "codSeguranca": {
+      "x": 545,
+      "y": 859
+    },
+    "numeroFormulario": {
+      "x": 545,
+      "y": 879
+    }
   },
-  imgPos: { x: 10, y: 2, scale: 1, rotate: 0 },
+  "imgPos": {
+    "x": 16,
+    "y": 5,
+    "scale": 1,
+    "rotate": 0
+  }
 };

@@ -75,7 +75,7 @@ function saveConfigPlugin() {
   return {
     name: "save-config",
     configureServer(server) {
-      server.middlewares.use("/save-config", async (req, res) => {
+      const handler = async (req, res, next) => {
         if (req.method !== "POST") {
           res.statusCode = 405;
           res.end("Method Not Allowed");
@@ -113,9 +113,14 @@ function saveConfigPlugin() {
           console.error("Erro ao salvar config:", error);
           res.statusCode = 500;
           res.setHeader("Content-Type", "application/json");
-          res.end(JSON.stringify({ success: false, error: "Erro ao salvar config" }));
+          res.end(JSON.stringify({ success: false, error: String(error?.message || "Erro ao salvar config") }));
         }
-      });
+      };
+
+      // Depois dos middlewares internos do Vite, senão o fallback SPA come o POST.
+      return () => {
+        server.middlewares.use("/save-config", handler);
+      };
     },
   };
 }

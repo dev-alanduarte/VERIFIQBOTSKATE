@@ -9,22 +9,67 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { blocoEmissorCnh, drawEmissorRubrica, emissorRubricaSvg } from "./cnhEmissor";
 
 const DEFAULT_TEXT_POSITIONS = {
-  nome: { x: 150, y: 118 },
-  docIdentidade: { x: 430, y: 148 },
-  orgaoEmissor: { x: 430, y: 160 },
-  cpf: { x: 430, y: 178 },
-  dataNascimento: { x: 580, y: 178 },
-  filiacao: { x: 430, y: 208 },
-  registro: { x: 150, y: 395 },
-  validade: { x: 430, y: 395 },
-  habilitacao: { x: 580, y: 395 },
-  numeroEspelho: { x: 150, y: 470 },
-  numeroEspelhosegundo: { x: 180, y: 470 },
-  local: { x: 150, y: 760 },
-  dataEmissao: { x: 580, y: 760 },
-  assinaturaEmissor: { x: 580, y: 800 },
+  nome: { x: 72, y: 156 },
+  habilitacao: { x: 556, y: 156 },
+  dataNascimento: { x: 312, y: 195 },
+  dataEmissao: { x: 312, y: 220 },
+  validade: { x: 446, y: 220 },
+  categoria: { x: 618, y: 208 },
+  docIdentidade: { x: 312, y: 248 },
+  cpf: { x: 312, y: 276 },
+  registro: { x: 446, y: 276 },
+  catHab: { x: 618, y: 272 },
+  nacionalidade: { x: 312, y: 312 },
+  filiacao: { x: 312, y: 350 },
+  filiacaoMae: { x: 312, y: 372 },
+  assinaturaPortador: { x: 88, y: 436 },
+  numeroEspelho: { x: 32, y: 178 },
+  numeroEspelhosegundo: { x: 32, y: 638 },
+  dataCatB: { x: 270, y: 642 },
+  dataCatD: { x: 542, y: 552 },
+  local: { x: 118, y: 856 },
+  assinaturaEmissor: { x: 530, y: 758 },
+  nomeEmissor: { x: 590, y: 798 },
+  cargoEmissor: { x: 590, y: 822 },
+  codSeguranca: { x: 528, y: 846 },
+  numeroFormulario: { x: 528, y: 862 },
+};
+
+const CNH_RED_FIELDS = new Set(["registro", "validade", "catHab"]);
+const CNH_BOLD_FIELDS = new Set(["registro", "validade", "nomeEmissor", "cargoEmissor"]);
+const CNH_SIGNATURE_FIELDS = new Set(["assinaturaPortador"]);
+const CNH_SIGNATURE_MAX_WIDTH = { assinaturaPortador: 205, assinaturaEmissor: 210 };
+const CNH_WRAP_FIELDS = new Set(["nomeEmissor"]);
+const CNH_CENTER_FIELDS = new Set(["nomeEmissor", "cargoEmissor"]);
+const CNH_SIGNATURE_FONT = 20;
+const CNH_SIGNATURE_MIN_FONT = 8;
+const SIGNATURE_INK = "#2a2926";
+const CNH_FIELD_FONT_SIZES = {
+  nome: 16,
+  habilitacao: 17,
+  dataNascimento: 17,
+  dataEmissao: 17,
+  validade: 17,
+  categoria: 34,
+  docIdentidade: 17,
+  cpf: 17,
+  registro: 17,
+  catHab: 24,
+  nacionalidade: 17,
+  filiacao: 17,
+  filiacaoMae: 17,
+  local: 17,
+  dataCatB: 16,
+  dataCatD: 16,
+  codSeguranca: 15,
+  numeroFormulario: 15,
+  numeroEspelho: 32,
+  numeroEspelhosegundo: 32,
+  nomeEmissor: 10,
+  cargoEmissor: 9,
 };
 
 const DEFAULT_IMAGE_POSITION = {
@@ -34,20 +79,20 @@ const DEFAULT_IMAGE_POSITION = {
   rotate: 0,
 };
 
-// Todos os moldes em public/cnhmoldes/ foram normalizados para o mesmo
-// arquivo "<UF>.jpg" e para a MESMA resolução exata (1400x1960px), assim
-// nenhum estado sofre distorção/deslocamento diferente dos demais quando
-// esticado no canvas — as coordenadas de texto valem igual para todos.
-// Pool de arquivos liberados para uso (direto ou no sorteio). O arquivo
-// SP.jpg continua em disco (não foi apagado), mas fica de fora deste pool
-// de propósito — o molde não ficou bom o suficiente pra ser usado.
+const PHOTO_BOX = { left: 102, top: 190, width: 164, height: 234 };
+
+// Moldes em public/cnhmoldes/ "<UF>.jpg", recortados de
+// public/todos os estados/ e normalizados em 1400x1960px.
 const MOLDES_LIST = [
   "AC",
   "AL",
+  "AM",
   "AP",
   "BA",
   "CE",
   "DF",
+  "ES",
+  "GO",
   "MA",
   "MG",
   "MS",
@@ -57,17 +102,19 @@ const MOLDES_LIST = [
   "PE",
   "PI",
   "PR",
+  "RJ",
   "RN",
   "RO",
   "RR",
   "RS",
   "SC",
   "SE",
+  "SP",
+  "TO",
 ];
 const MOLDES_MAPEAVEIS = new Set(MOLDES_LIST);
 
-// Estados sem molde liberado (AM, ES, GO, RJ, TO, SP): sorteia um molde
-// qualquer entre os disponíveis em vez de sempre cair no mesmo.
+// Estados sem molde próprio caem no sorteio entre os 27 arquivos.
 // Resolvido UMA vez por consulta (em fetchCnhData) e guardado em estado —
 // nunca sorteado de novo a cada render, senão a prévia na tela e o
 // documento exportado poderiam sair com moldes diferentes entre si.
@@ -180,7 +227,8 @@ const RG_WRAP_MAX_PX = { nome: 340, filiacao: 175 };
 // (docIdentidade / DNI) recebe um blur mais forte e opacidade reduzida,
 // simulando desgaste/borrão físico do documento original — os demais
 // campos (incluindo registroGeral do RG) usam só o blur leve padrão.
-const INK_COLOR = "rgba(20, 20, 20, 0.92)";
+const INK_COLOR = "rgba(20, 20, 20, 0.58)";
+const ESPELHO_INK = "#5a554e";
 const INK_BLUR = "blur(0.4px)";
 const WORN_BLUR = "blur(0.9px)";
 const WORN_OPACITY = 0.8;
@@ -210,16 +258,68 @@ const getInkStyle = (field) => {
 // Limite de caracteres do nome no documento (CNH e RG) — por mais que a API
 // devolva um nome maior, no documento (e na assinatura, que reaproveita o
 // mesmo valor) só entram os primeiros 33 caracteres.
-const MAX_NOME_LENGTH = 33;
+const MAX_NOME_LENGTH = 42;
 const truncateNome = (nome) => {
   const value = String(nome || "").trim();
   if (value.length <= MAX_NOME_LENGTH) return value;
   const sliced = value.slice(0, MAX_NOME_LENGTH);
   const lastSpace = sliced.lastIndexOf(" ");
-  // Corta no fim da última palavra que couber inteira; se nem a 1ª palavra
-  // couber (nome sem espaço, ou uma palavra sozinha maior que o limite),
-  // cai no corte seco mesmo, não tem como preservar palavra inteira aí.
   return (lastSpace > 0 ? sliced.slice(0, lastSpace) : sliced).trimEnd();
+};
+
+const NOME_PARTICULAS = new Set(["de", "da", "do", "das", "dos", "e", "di", "del"]);
+const formatAssinatura = (nome) =>
+  String(nome || "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word, i) => {
+      if (i > 0 && NOME_PARTICULAS.has(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    })
+    .join(" ");
+
+const formatRgAssinatura = (nome) => String(nome || "").trim().toLowerCase();
+
+const overlaySignatureCtx =
+  typeof document !== "undefined" ? document.createElement("canvas").getContext("2d") : null;
+
+const signatureHandFeel = (text) => {
+  let h = 0;
+  for (const ch of String(text)) h = (h * 33 + ch.charCodeAt(0)) >>> 0;
+  const deg = -2.2 - (h % 11) / 10;
+  return {
+    rotate: (deg * Math.PI) / 180,
+    rotateDeg: deg,
+    scaleX: 0.97 + (h % 7) / 100,
+    scaleY: 0.93 + ((h >> 4) % 9) / 100,
+  };
+};
+
+const overlaySignatureFontPx = (text, field) => {
+  const maxWidth = CNH_SIGNATURE_MAX_WIDTH[field] ?? 205;
+  if (!overlaySignatureCtx) return CNH_SIGNATURE_FONT;
+  const fontFamily = '"Dancing Script", cursive';
+  let size = CNH_SIGNATURE_FONT;
+  while (size > CNH_SIGNATURE_MIN_FONT) {
+    overlaySignatureCtx.font = `normal 700 ${size}px ${fontFamily}`;
+    if (overlaySignatureCtx.measureText(text).width <= maxWidth) return size;
+    size -= 0.25;
+  }
+  return CNH_SIGNATURE_MIN_FONT;
+};
+
+const overlayRgSignatureFontPx = (text) => {
+  if (!overlaySignatureCtx) return 22;
+  const fontFamily = '"Bimbo"';
+  let size = 22;
+  while (size > CNH_SIGNATURE_MIN_FONT) {
+    overlaySignatureCtx.font = `normal 400 ${size}px ${fontFamily}`;
+    if (overlaySignatureCtx.measureText(String(text || "").toLowerCase()).width <= 200) return size;
+    size -= 0.25;
+  }
+  return CNH_SIGNATURE_MIN_FONT;
 };
 
 const DEFAULT_RG_IMAGE_POSITION = {
@@ -232,19 +332,27 @@ const DEFAULT_RG_IMAGE_POSITION = {
 const CNHGenerator = () => {
   const [formData, setFormData] = useState({
     nome: "NOME DO CONDUTOR",
-    docIdentidade: "00.000.000-0",
-    orgaoEmissor: "SSP/DF",
+    docIdentidade: "00.000.000-0 SSP/DF",
     cpf: "000.000.000-00",
-    dataNascimento: "01/01/1990",
-    filiacao: "NOME DOS PAIS",
+    dataNascimento: "01/01/1990 BRASILIA/DF",
+    filiacao: "NOME DA MAE",
+    filiacaoMae: "",
     registro: "1234567890",
     validade: "01/01/2030",
     habilitacao: "01/01/2010",
+    categoria: "",
+    catHab: "B",
+    nacionalidade: "BRASILEIRO",
     numeroEspelho: "1234567890",
     numeroEspelhosegundo: "1234567890",
-    local: "LOCAL - UF",
+    local: "BRASILIA, DF",
     dataEmissao: "01/01/2024",
-    assinaturaEmissor: "NOME DO CONDUTOR",
+    dataCatB: "01/01/2030",
+    dataCatD: "",
+    assinaturaPortador: "Nome do Condutor",
+    ...blocoEmissorCnh("DF"),
+    codSeguranca: "20808811480",
+    numeroFormulario: "DF159915880",
   });
 
   const [textPositions, setTextPositions] = useState(DEFAULT_TEXT_POSITIONS);
@@ -270,13 +378,35 @@ const CNHGenerator = () => {
     local: "UF",
     dataExpedicao: "01/01/2024",
     registroCivil: "Matrícula 000000.01.55.1990.1.00000.000.0000000.00",
-    assinaturaIdentificado: "NOME DO TITULAR",
+    assinaturaIdentificado: "nome do titular",
   });
   const [rgTextPositions, setRgTextPositions] = useState(
     DEFAULT_RG_TEXT_POSITIONS,
   );
   const [rgMoldeArquivo, setRgMoldeArquivo] = useState("AC");
   const [rgImgPos, setRgImgPos] = useState(DEFAULT_RG_IMAGE_POSITION);
+  const [bimboReady, setBimboReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const face = new FontFace(
+      "Bimbo",
+      "url(/fonts/fontescnh/bimbo-trial.ttf) format('truetype')",
+    );
+    face
+      .load()
+      .then((loaded) => {
+        document.fonts.add(loaded);
+        if (!cancelled) setBimboReady(true);
+      })
+      .catch((error) => {
+        console.warn("Não foi possível carregar a fonte Bimbo:", error);
+        if (!cancelled) setBimboReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const fileInputRef = useRef(null);
 
@@ -304,6 +434,10 @@ const CNHGenerator = () => {
       }
     };
     loadCnhConfig();
+  }, [moldeArquivo]);
+
+  useEffect(() => {
+    setFormData((prev) => ({ ...prev, ...blocoEmissorCnh(moldeArquivo) }));
   }, [moldeArquivo]);
 
   useEffect(() => {
@@ -367,6 +501,52 @@ const CNHGenerator = () => {
       .replace(/(\d{3})(\d)/, "$1.$2")
       .replace(/(\d{3})(\d)/, "$1.$2")
       .replace(/(\d{3})(\d{1,2})$/, "$1-$2");
+  };
+
+  const firstValue = (obj, keys, fallback = "") => {
+    for (const key of keys) {
+      const value = obj?.[key];
+      if (value != null && String(value).trim() && String(value).trim() !== "SEM RESULTADO") {
+        return String(value).trim();
+      }
+    }
+    return fallback;
+  };
+
+  const addYearsMinusOneDay = (dateStr, years) => {
+    const match = String(dateStr).match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!match) return "";
+    const date = new Date(Number(match[3]) + years, Number(match[2]) - 1, Number(match[1]));
+    date.setDate(date.getDate() - 1);
+    const dd = String(date.getDate()).padStart(2, "0");
+    const mm = String(date.getMonth() + 1).padStart(2, "0");
+    return `${dd}/${mm}/${date.getFullYear()}`;
+  };
+
+  const formatNaturalidade = (d, endereco, ufCnh) => {
+    const raw = firstValue(
+      d,
+      ["NATURALIDADE", "CIDADE_NASCIMENTO", "MUNICIPIO_NASCIMENTO", "NASC_CIDADE"],
+      endereco?.CIDADE || "",
+    );
+    if (!raw) return ufCnh || "";
+    const upper = raw.toUpperCase().replace(/\s+/g, " ").trim();
+    if (upper.includes("/")) return upper;
+    const ufNasc = firstValue(d, ["UF_NASCIMENTO", "NATURALIDADE_UF"], ufCnh);
+    const city = upper.replace(/\s*-\s*[A-Z]{2}$/, "");
+    return ufNasc ? `${city}/${ufNasc}` : city;
+  };
+
+  const parseCategorias = (cnh) => {
+    const raw = firstValue(cnh, ["CATEGORIA", "CAT", "CATEGORIA_ATUAL", "CAT_HAB", "CATEGORIAS"], "B");
+    const letters = [...new Set(String(raw).toUpperCase().replace(/[^A-E]/g, "").split(""))];
+    const categoria = letters[letters.length - 1] || "B";
+    const catHab = letters[0] || categoria;
+    return { categoria, catHab, letters };
+  };
+
+  const nacionalidadeFrom = (d) => {
+    return String(d.SEXO || "").toUpperCase().startsWith("F") ? "BRASILEIRA" : "BRASILEIRO";
   };
 
   // Monta um número de Matrícula de Registro Civil (padrão CNSC/CRC, 32
@@ -440,7 +620,7 @@ const CNHGenerator = () => {
             local: uf, // no RG esse campo é só a UF (ex.: "SP"), não "CIDADE - UF"
             dataExpedicao: generateRandomDate(2017, 2022),
             registroCivil: generateRandomRegistroCivil(anoNascimento),
-            assinaturaIdentificado: nome,
+            assinaturaIdentificado: formatRgAssinatura(nome),
           });
           return;
         }
@@ -448,34 +628,49 @@ const CNHGenerator = () => {
         setDocumentType("cnh");
         const rg = d.RG && d.RG !== "SEM RESULTADO" ? d.RG : generateRandomRG();
         const emissor = `${getRandomOrgao()}/${uf}`;
-
-        // A CNH tem sua própria UF de emissão (SIGLA_UF), que é a que define
-        // qual molde de fundo usar — prioriza ela sobre a UF do endereço.
         const ufCnh = cnh.SIGLA_UF || uf;
         setMoldeArquivo(resolveMoldeArquivo(ufCnh));
-        const emissao =
-          cnh.DATA_EMISSAO && cnh.DATA_EMISSAO !== "SEM RESULTADO"
-            ? cnh.DATA_EMISSAO
-            : generateRandomDate(2021, 2025);
-        const habilitacao = generateRandomDate(2011, 2016);
+        const nasc = firstValue(d, ["NASC"], "01/01/1990");
+        const naturalidade = formatNaturalidade(d, endereco, ufCnh);
+        const emissao = firstValue(cnh, ["DATA_EMISSAO"], generateRandomDate(2021, 2025));
+        const validade = firstValue(
+          cnh,
+          ["DATA_VALIDADE", "VALIDADE"],
+          addYearsMinusOneDay(emissao, 10) || "01/01/2030",
+        );
+        const habilitacao = firstValue(
+          cnh,
+          ["DATA_PRIMEIRA_HABILITACAO", "PRIMEIRA_HABILITACAO", "DATA_HABILITACAO"],
+          generateRandomDate(2011, 2016),
+        );
+        const { categoria, catHab, letters } = parseCategorias(cnh);
         const registro = cnh.NUMERO_CNH;
         const espelho = generateRandomEspelho();
+        const mae = firstValue(d, ["NOME_MAE", "NOME_DA_MAE", "MAE"], "NOME DA MÃE NÃO ENCONTRADO");
+        const localCnh = endereco ? `${String(endereco.CIDADE).toUpperCase()}, ${ufCnh}` : "BRASÍLIA, DF";
 
         setFormData({
           nome,
-          docIdentidade: rg,
-          orgaoEmissor: emissor,
+          docIdentidade: `${rg} ${emissor}`,
           cpf: formatCpf(d.CPF || cpfInput),
-          dataNascimento: d.NASC || "01/01/1990",
-          filiacao: d.NOME_MAE || "NOME DA MÃE NÃO ENCONTRADO",
-          registro: registro,
-          validade: "01/01/2030", // API não fornece validade futura
+          dataNascimento: naturalidade ? `${nasc} ${naturalidade}` : nasc,
+          filiacao: mae,
+          registro,
+          validade,
           habilitacao,
+          categoria: "",
+          catHab,
+          nacionalidade: nacionalidadeFrom(d),
           numeroEspelho: espelho,
           numeroEspelhosegundo: espelho,
-          local,
+          local: localCnh,
           dataEmissao: emissao,
-          assinaturaEmissor: nome,
+          dataCatB: letters.includes("B") ? validade : "",
+          dataCatD: letters.includes("D") ? validade : "",
+          assinaturaPortador: formatAssinatura(nome),
+          ...blocoEmissorCnh(ufCnh),
+          codSeguranca: String(Math.floor(10000000000 + Math.random() * 90000000000)),
+          numeroFormulario: `${ufCnh}${String(Math.floor(Math.random() * 1e9)).padStart(9, "0")}`,
         });
       }
     } catch (error) {
@@ -500,9 +695,19 @@ const CNHGenerator = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const result = await response.json();
+      const raw = await response.text();
+      let result;
+      try {
+        result = JSON.parse(raw);
+      } catch {
+        throw new Error(
+          `O servidor não devolveu JSON (${response.status}). Reinicie o npm run dev.`,
+        );
+      }
 
-      if (!result.success) throw new Error(result.error || "Falha ao salvar config");
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || `Falha ao salvar config (${response.status})`);
+      }
       alert(`Config de ${uf} salva em ${result.file}`);
     } catch (error) {
       console.error("Erro ao salvar config do estado:", error);
@@ -601,7 +806,7 @@ const CNHGenerator = () => {
   // e o verso com uma sobra enorme em branco no topo (~91px). Esse fator
   // centraliza o corte no vão de verdade, para as duas metades saírem com
   // margem parecida.
-  const SPLIT_RATIO = 0.5194;
+  const SPLIT_RATIO = 0.51;
 
   // Molde de RG: as duas imagens completas (frente/verso) já vêm com uma
   // margem em branco própria dentro do mesmo arquivo, quase perfeitamente
@@ -662,6 +867,94 @@ const CNHGenerator = () => {
     return lines;
   };
 
+  const CNH_LETTER_SPACING = -0.8;
+  const ESPELHO_LETTER_SPACING = 0.6;
+
+  const measureCnhText = (ctx, text) => {
+    if (!text) return 0;
+    let width = 0;
+    for (const ch of text) width += ctx.measureText(ch).width;
+    return width + CNH_LETTER_SPACING * Math.max(0, [...text].length - 1);
+  };
+
+  const fitCnhSignatureSize = (ctx, text, fontFamily, maxWidth) => {
+    let size = CNH_SIGNATURE_FONT;
+    while (size > CNH_SIGNATURE_MIN_FONT) {
+      ctx.font = `normal 700 ${size}px ${fontFamily}`;
+      if (ctx.measureText(text).width <= maxWidth) return size;
+      size -= 0.25;
+    }
+    ctx.font = `normal 700 ${CNH_SIGNATURE_MIN_FONT}px ${fontFamily}`;
+    return CNH_SIGNATURE_MIN_FONT;
+  };
+
+  const drawHandSignature = (ctx, value, x, y, fontFamily, fontSize) => {
+    const signed = formatAssinatura(value);
+    const feel = signatureHandFeel(signed);
+    ctx.save();
+    ctx.fillStyle = SIGNATURE_INK;
+    ctx.font = `normal 700 ${fontSize}px ${fontFamily}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
+    ctx.translate(x, y);
+    ctx.rotate(feel.rotate);
+    ctx.scale(feel.scaleX, feel.scaleY);
+    ctx.lineJoin = "round";
+    ctx.miterLimit = 2;
+    ctx.lineWidth = Math.max(0.6, fontSize * 0.045);
+    ctx.strokeStyle = SIGNATURE_INK;
+    ctx.strokeText(signed, 0, 0);
+    ctx.fillText(signed, 0, 0);
+    ctx.restore();
+  };
+
+  const fillCnhText = (ctx, text, x, y, strokeWidth = 0) => {
+    let cx = x;
+    for (const ch of text) {
+      if (strokeWidth > 0) {
+        ctx.lineJoin = "round";
+        ctx.miterLimit = 2;
+        ctx.lineWidth = strokeWidth;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.strokeText(ch, cx, y);
+      }
+      ctx.fillText(ch, cx, y);
+      cx += ctx.measureText(ch).width + CNH_LETTER_SPACING;
+    }
+  };
+
+  const measureEspelhoText = (ctx, text) => {
+    if (!text) return 0;
+    let width = 0;
+    for (const ch of text) width += ctx.measureText(ch).width;
+    return width + ESPELHO_LETTER_SPACING * Math.max(0, [...text].length - 1);
+  };
+
+  const fillEspelhoText = (ctx, text, x, y) => {
+    let cx = x;
+    for (const ch of text) {
+      ctx.fillText(ch, cx, y);
+      cx += ctx.measureText(ch).width + ESPELHO_LETTER_SPACING;
+    }
+  };
+
+  const wrapCnhText = (ctx, text, maxWidth) => {
+    const words = text.split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = "";
+    words.forEach((word) => {
+      const test = line ? `${line} ${word}` : word;
+      if (line && measureCnhText(ctx, test) > maxWidth) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = test;
+      }
+    });
+    if (line) lines.push(line);
+    return lines;
+  };
+
   // Desenha o documento manualmente no canvas, replicando exatamente as
   // posições, fontes e tamanhos usados na pré-visualização em HTML/CSS,
   // para garantir alinhamento idêntico ao que aparece na tela.
@@ -685,7 +978,7 @@ const CNHGenerator = () => {
       try {
         const photo = await loadImage(image);
         // Mantido em sincronia com a caixa da prévia em tela (ver comentário lá).
-        const box = { left: 125, top: 175, width: 200, height: 240 };
+        const box = { ...PHOTO_BOX };
         const centerX = box.left + box.width / 2;
         const centerY = box.top + box.height / 2;
 
@@ -720,9 +1013,9 @@ const CNHGenerator = () => {
 
     // textos
     const FONT_STACKS = {
-      texto: '"Courier New OS", "Courier New", monospace',
-      espelho: '"Arial MT Pro", Arial, sans-serif',
-      assinatura: '"Bimbo Trial", cursive',
+      texto: '"CnhTexto", "Arial Narrow", sans-serif',
+      espelho: '"Times New Roman", Times, serif',
+      assinatura: '"Dancing Script", cursive',
     };
 
     Object.keys(textPositions).forEach((field) => {
@@ -732,18 +1025,20 @@ const CNHGenerator = () => {
 
       const isVertical =
         field === "numeroEspelho" || field === "numeroEspelhosegundo";
-      const isRed = field === "registro" || field === "validade";
-      const isSignature = field === "assinaturaEmissor";
-      const isWrapping = field === "filiacao";
+      const isRed = CNH_RED_FIELDS.has(field);
+      const isSignature = CNH_SIGNATURE_FIELDS.has(field);
+      const isWrapping = CNH_WRAP_FIELDS.has(field);
+      const isEmissorRubrica = field === "assinaturaEmissor";
+      const isCenter = CNH_CENTER_FIELDS.has(field);
 
-      const fontSize = isVertical ? 26 : 19;
-      const fontWeight = isVertical || isSignature ? 400 : 700;
-      const fontStyle = isVertical ? "italic" : "normal";
-      const fontFamily = isVertical
-        ? FONT_STACKS.espelho
-        : isSignature
+      const fontSize = isSignature ? CNH_SIGNATURE_FONT : (CNH_FIELD_FONT_SIZES[field] || 14);
+      const fontWeight = CNH_BOLD_FIELDS.has(field) ? 700 : 400;
+      const fontFamily = isSignature
           ? FONT_STACKS.assinatura
-          : FONT_STACKS.texto;
+          : isVertical
+            ? FONT_STACKS.espelho
+            : FONT_STACKS.texto;
+      const strokeWidth = 0;
 
       ctx.save();
       {
@@ -752,43 +1047,42 @@ const CNHGenerator = () => {
         ctx.filter = isWorn ? WORN_BLUR : INK_BLUR;
         ctx.globalAlpha = isWorn ? WORN_OPACITY : 1;
       }
-      ctx.fillStyle = isRed ? "rgba(220, 38, 38, 0.92)" : INK_COLOR;
-      ctx.font = `${fontStyle} ${fontWeight} ${fontSize}px ${fontFamily}`;
-      ctx.textAlign = "left";
+      ctx.fillStyle = isVertical ? ESPELHO_INK : isRed ? "rgba(220, 38, 38, 0.92)" : INK_COLOR;
+      ctx.font = `normal ${fontWeight} ${fontSize}px ${fontFamily}`;
+      ctx.textAlign = isCenter ? "center" : "left";
 
       if (isVertical) {
-        // writing-mode: vertical-lr + rotate(180deg) => texto lido de baixo para cima,
-        // ocupando a coluna [x, x+fontSize] (igual a caixa do CSS, que começa em x e
-        // cresce para a direita). textBaseline "top" faz a espessura do texto (ascent+descent)
-        // inteira cair no eixo local +y, que após a rotação de -90° mapeia para +x global.
-        const columnHeight = ctx.measureText(value).width;
+        const columnHeight = measureEspelhoText(ctx, value);
         ctx.save();
         ctx.textBaseline = "top";
         ctx.translate(pos.x, pos.y + columnHeight);
         ctx.rotate(-Math.PI / 2);
-        ctx.fillText(value, 0, 0);
+        fillEspelhoText(ctx, value, 0, 0);
         ctx.restore();
+      } else if (isEmissorRubrica) {
+        drawEmissorRubrica(ctx, value, pos.x, pos.y, SIGNATURE_INK);
       } else if (isWrapping) {
         ctx.textBaseline = "top";
-        const maxWidthPx = ctx.measureText("0").width * 20; // width: 20ch
-        const lineHeight = fontSize * 1.25;
-        wrapText(ctx, value, maxWidthPx).forEach((line, i) => {
-          ctx.fillText(line, pos.x, pos.y + i * lineHeight);
+        const maxWidthPx = field === "nomeEmissor" ? 210 : 300;
+        const lineHeight = fontSize * 1.15;
+        wrapCnhText(ctx, value, maxWidthPx).forEach((line, i) => {
+          if (isCenter) ctx.fillText(line, pos.x, pos.y + i * lineHeight);
+          else fillCnhText(ctx, line, pos.x, pos.y + i * lineHeight, strokeWidth);
         });
       } else if (isSignature) {
-        // A fonte cursiva "Bimbo Trial" tem métricas internas de ascent pouco confiáveis
-        // (comum em fontes manuscritas/trial), então o baseline "top" do canvas (que usa
-        // a métrica declarada da fonte) fica bem mais baixo que o topo visual do texto.
-        // Ancoramos pelo contorno real (tinta) do texto renderizado, que é mais preciso.
+        const maxWidth = CNH_SIGNATURE_MAX_WIDTH[field] ?? 205;
+        const fitted = fitCnhSignatureSize(ctx, value, fontFamily, maxWidth);
+        ctx.font = `normal 700 ${fitted}px ${fontFamily}`;
         const metrics = ctx.measureText(value);
-        const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.7;
-        // pequena folga extra, igual ao leading natural que o navegador deixa acima do texto
-        const leading = fontSize * 0.12;
-        ctx.textBaseline = "alphabetic";
-        ctx.fillText(value, pos.x, pos.y + ascent + leading);
-      } else {
+        const ascent = metrics.actualBoundingBoxAscent || fitted * 0.7;
+        const leading = fitted * 0.12;
+        drawHandSignature(ctx, value, pos.x, pos.y + ascent + leading, fontFamily, fitted);
+      } else if (isCenter) {
         ctx.textBaseline = "top";
         ctx.fillText(value, pos.x, pos.y);
+      } else {
+        ctx.textBaseline = "top";
+        fillCnhText(ctx, value, pos.x, pos.y, strokeWidth);
       }
       ctx.restore();
     });
@@ -799,6 +1093,7 @@ const CNHGenerator = () => {
   // Mesma lógica de renderDocumentoCanvas, mas pro molde de RG: resolução
   // nativa do molde (487x672), campos e caixa de foto próprios.
   const renderRgDocumentoCanvas = async () => {
+    await document.fonts.load('400 22px "Bimbo"');
     const CANVAS_W = 487;
     const CANVAS_H = 672;
     const RENDER_SCALE = 2;
@@ -857,7 +1152,7 @@ const CNHGenerator = () => {
 
     const FONT_STACKS = {
       texto: '"Segoe UI RG", "Segoe UI", Tahoma, Geneva, sans-serif',
-      assinatura: '"Bimbo Trial", cursive',
+      assinatura: '"Bimbo"',
     };
 
     Object.keys(rgTextPositions).forEach((field) => {
@@ -897,12 +1192,20 @@ const CNHGenerator = () => {
           ctx.fillText(line, pos.x, pos.y + i * lineHeight);
         });
       } else if (isSignature) {
-        const metrics = ctx.measureText(value);
-        const ascent = metrics.actualBoundingBoxAscent || fontSize * 0.7;
+        const signed = formatRgAssinatura(value);
+        const maxSize = 22;
+        let fitted = maxSize;
+        while (fitted > CNH_SIGNATURE_MIN_FONT) {
+          ctx.font = `normal 400 ${fitted}px ${fontFamily}`;
+          if (ctx.measureText(signed).width <= 200) break;
+          fitted -= 0.25;
+        }
+        ctx.font = `normal 400 ${fitted}px ${fontFamily}`;
+        const metrics = ctx.measureText(signed);
+        const ascent = metrics.actualBoundingBoxAscent || fitted * 0.7;
         const leading = fontSize * 0.12;
-        ctx.font = `${fontWeight} ${fontSize + 5}px ${fontFamily}`;
         ctx.textBaseline = "alphabetic";
-        ctx.fillText(value, pos.x, pos.y + ascent + leading);
+        ctx.fillText(signed, pos.x, pos.y + ascent + leading);
       } else {
         ctx.textBaseline = "top";
         ctx.fillText(value, pos.x, pos.y);
@@ -1129,7 +1432,7 @@ const CNHGenerator = () => {
                         setRgFormData((prev) => {
                           const updated = { ...prev, [field]: value };
                           if (field === "nome")
-                            updated.assinaturaIdentificado = value;
+                            updated.assinaturaIdentificado = formatRgAssinatura(value);
                           return updated;
                         });
                       }}
@@ -1150,7 +1453,7 @@ const CNHGenerator = () => {
                         setFormData((prev) => {
                           const updated = { ...prev, [field]: value };
                           if (field === "nome")
-                            updated.assinaturaEmissor = value;
+                            updated.assinaturaPortador = formatAssinatura(value);
                           return updated;
                         });
                       }}
@@ -1225,12 +1528,12 @@ const CNHGenerator = () => {
                   const isSignature = field === "assinaturaIdentificado";
                   const isWrapping = field === "filiacao" || field === "nome";
                   const fontClass = isSignature
-                    ? "texto-assinatura"
+                    ? "texto-assinatura-rg"
                     : "texto-rg";
 
                   return (
                     <div
-                      key={field}
+                      key={`${field}-${bimboReady}`}
                       onMouseDown={(event) => {
                         event.stopPropagation();
                         handleDrag(event, "text", field);
@@ -1243,13 +1546,16 @@ const CNHGenerator = () => {
                           ? `${RG_WRAP_MAX_PX[field] ?? 250}px`
                           : undefined,
                         fontSize: isSignature
-                          ? "16px"
+                          ? `${overlayRgSignatureFontPx(rgFormData[field])}px`
                           : `${RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11)}px`,
+                        fontFamily: isSignature ? '"Bimbo", "Bimbo Trial"' : undefined,
+                        fontStyle: "normal",
+                        fontWeight: isSignature ? 400 : 700,
                         color: INK_COLOR,
                         ...getInkStyle(field),
                       }}
                     >
-                      {rgFormData[field]}
+                      {isSignature ? formatRgAssinatura(rgFormData[field]) : rgFormData[field]}
                       <div className="absolute -top-6 left-0 hidden rounded bg-blue-600 px-1 text-[8px] text-white group-hover:block print:hidden">
                         {field}
                       </div>
@@ -1275,15 +1581,10 @@ const CNHGenerator = () => {
               <div
                 className="group absolute cursor-move"
                 style={{
-                  // Calibrado achando as bordas pretas reais (NOME, mapa do Brasil,
-                  // CPF/FILIAÇÃO, PERMISSÃO) nos moldes DF/MG/RS/BA em
-                  // public/cnhmoldes/, e ocupando o maior espaço livre entre elas —
-                  // a 1ª tentativa (159,217,115,146) só media o miolo bem sólido do
-                  // "fantasma" da foto no molde e saiu pequena demais.
-                  top: "175px",
-                  left: "125px",
-                  width: "200px",
-                  height: "240px",
+                  top: `${PHOTO_BOX.top}px`,
+                  left: `${PHOTO_BOX.left}px`,
+                  width: `${PHOTO_BOX.width}px`,
+                  height: `${PHOTO_BOX.height}px`,
                   transform: `translate(${imgPos.x}px, ${imgPos.y}px) scale(${imgPos.scale}) rotate(${imgPos.rotate}deg)`,
                   transformOrigin: "center",
                 }}
@@ -1298,7 +1599,7 @@ const CNHGenerator = () => {
                     draggable={false}
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center border-2 border-dashed border-zinc-400 bg-zinc-200/50 p-4 text-center text-xs text-zinc-500">
+                  <div className="flex h-full w-full items-center justify-center border-2 border-dashed border-zinc-400 bg-transparent p-4 text-center text-xs text-zinc-500">
                     Foto não carregada
                   </div>
                 )}
@@ -1309,14 +1610,28 @@ const CNHGenerator = () => {
                   const isVertical =
                     field === "numeroEspelho" ||
                     field === "numeroEspelhosegundo";
-                  const isRed = field === "registro" || field === "validade";
-                  const isSignature = field === "assinaturaEmissor";
-                  const isWrapping = field === "filiacao";
-                  const fontClass = isVertical
-                    ? "texto-espelho"
-                    : isSignature
+                  const isRed = CNH_RED_FIELDS.has(field);
+                  const isSignature = CNH_SIGNATURE_FIELDS.has(field);
+                  const isEmissorRubrica = field === "assinaturaEmissor";
+                  const isWrapping = CNH_WRAP_FIELDS.has(field);
+                  const isCenter = CNH_CENTER_FIELDS.has(field);
+                  const isEmissorText = field === "nomeEmissor" || field === "cargoEmissor";
+                  if (!isEmissorRubrica && !String(formData[field] ?? "").trim()) return null;
+                  const rubrica = isEmissorRubrica
+                    ? emissorRubricaSvg(formData[field] || moldeArquivo)
+                    : null;
+                  const fontClass = isSignature
                       ? "texto-assinatura"
-                      : "texto";
+                      : isEmissorRubrica
+                        ? ""
+                        : isEmissorText
+                          ? "texto-emissor"
+                      : isVertical
+                        ? "texto-espelho"
+                        : "texto";
+                  const fontPx = isSignature
+                    ? overlaySignatureFontPx(formData[field], field)
+                    : (CNH_FIELD_FONT_SIZES[field] || 14);
 
                   return (
                     <div
@@ -1329,18 +1644,46 @@ const CNHGenerator = () => {
                       style={{
                         left: `${textPositions[field].x}px`,
                         top: `${textPositions[field].y}px`,
-                        width: isWrapping ? "20ch" : undefined,
-                        fontSize: isVertical ? "26px" : "19px",
-                        fontStyle: isVertical ? "italic" : "normal",
+                        width: isWrapping || isCenter ? "210px" : undefined,
+                        marginLeft: isCenter ? "-105px" : undefined,
+                        textAlign: isCenter ? "center" : undefined,
+                        fontSize: `${fontPx}px`,
+                        fontWeight: isSignature || CNH_BOLD_FIELDS.has(field) ? 700 : 400,
+                        fontStyle: "normal",
+                        letterSpacing: isVertical ? "0.6px" : undefined,
                         writingMode: isVertical
                           ? "vertical-lr"
                           : "horizontal-tb",
-                        transform: isVertical ? "rotate(180deg)" : "none",
-                        color: isRed ? "rgba(220, 38, 38, 0.92)" : INK_COLOR,
+                        transform: isSignature
+                          ? `rotate(${signatureHandFeel(formData[field]).rotateDeg}deg) scale(${signatureHandFeel(formData[field]).scaleX}, ${signatureHandFeel(formData[field]).scaleY})`
+                          : isVertical
+                            ? "rotate(180deg)"
+                            : "none",
+                        transformOrigin: isSignature ? "left bottom" : undefined,
+                        color: isSignature || isEmissorRubrica
+                          ? SIGNATURE_INK
+                          : isVertical
+                            ? ESPELHO_INK
+                            : isRed
+                            ? "rgba(220, 38, 38, 0.92)"
+                            : INK_COLOR,
                         ...getInkStyle(field),
                       }}
                     >
-                      {formData[field]}
+                      {isEmissorRubrica ? (
+                        <svg width="130" height="44" overflow="visible">
+                          <g transform={`rotate(${rubrica.rotateDeg} 16 18)`}>
+                            <path
+                              d={rubrica.d}
+                              fill="none"
+                              stroke={SIGNATURE_INK}
+                              strokeWidth={rubrica.lineWidth}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </g>
+                        </svg>
+                      ) : isSignature ? formatAssinatura(formData[field]) : formData[field]}
                       <div className="absolute -top-6 left-0 hidden rounded bg-blue-600 px-1 text-[8px] text-white group-hover:block print:hidden">
                         {field}
                       </div>

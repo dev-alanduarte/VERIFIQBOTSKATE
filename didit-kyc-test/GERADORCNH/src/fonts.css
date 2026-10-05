@@ -1,7 +1,15 @@
-/* CNH: molde usa Courier New OS (texto) e Arial MT Pro (espelho). */
+/* CNH: dados variáveis em Arial Narrow Regular, letras juntas. */
 @font-face {
-  font-family: "Courier New OS";
-  src: url("/fonts/fontescnh/courier-new-os-bold.ttf") format("truetype");
+  font-family: "CnhTexto";
+  src: url("/fonts/fontescnh/ArialNarrow-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "CnhTexto";
+  src: url("/fonts/fontescnh/ArialNarrow-Bold.ttf") format("truetype");
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -12,6 +20,14 @@
   src: url("/fonts/fontescnh/arial-mt-pro.otf") format("opentype");
   font-weight: 400;
   font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Arial MT Pro";
+  src: url("/fonts/fontescnh/arial-mt-pro.otf") format("opentype");
+  font-weight: 400;
+  font-style: italic;
   font-display: swap;
 }
 
@@ -26,8 +42,9 @@
 }
 
 .texto {
-  font-family: "Courier New OS", "Courier New", monospace;
-  font-weight: 700;
+  font-family: "CnhTexto", "Arial Narrow", sans-serif;
+  font-weight: 400;
+  letter-spacing: -0.8px;
 }
 
 .texto-rg {
@@ -42,8 +59,42 @@
 }
 
 .texto-espelho {
-  font-family: "Arial MT Pro", Arial, sans-serif;
+  font-family: "Times New Roman", Times, serif;
   font-weight: 400;
+  font-style: normal;
+  letter-spacing: 0.6px;
+  color: #5a554e;
+}
+
+.texto-emissor {
+  font-family: "CnhTexto", "Arial Narrow", sans-serif;
+  font-weight: 700;
+  letter-spacing: 0.15px;
+  text-transform: uppercase;
+}
+
+@font-face {
+  font-family: "Dancing Script";
+  src: url("/fonts/fontescnh/DancingScript-Regular.ttf") format("truetype");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+.texto-assinatura {
+  font-family: "Dancing Script", cursive;
+  font-weight: 700;
+  color: #2a2926;
+  transform: rotate(-2.6deg) scale(1.03, 0.95);
+  transform-origin: left bottom;
+}
+
+@font-face {
+  font-family: "Bimbo";
+  src: url("/fonts/fontescnh/bimbo-trial.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
 }
 
 @font-face {
@@ -51,10 +102,11 @@
   src: url("/fonts/fontescnh/bimbo-trial.ttf") format("truetype");
   font-weight: 400;
   font-style: normal;
-  font-display: swap;
+  font-display: block;
 }
 
-.texto-assinatura {
-  font-family: "Bimbo Trial", cursive;
+.texto-assinatura-rg {
+  font-family: "Bimbo", "Bimbo Trial" !important;
   font-weight: 400;
+  font-style: normal;
 }

@@ -1,0 +1,187 @@
+import OpenAI from 'openai';
+import sharp from 'sharp';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const PASTA_ROSTOS = path.join(process.cwd(), 'rostos');
+
+export class RostoValidationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RostoValidationError';
+    this.status = 400;
+  }
+}
+
+const apiKey = process.env.OPENAI_API_KEY || process.env.API_KEY_OPENAI;
+const openai = apiKey ? new OpenAI({ apiKey }) : null;
+
+const generos = ['homem', 'mulher'];
+const cabelos = [
+  'preto liso',
+  'preto cacheado',
+  'preto crespo',
+  'castanho liso',
+  'castanho ondulado',
+  'castanho cacheado',
+  'loiro curto',
+  'loiro ondulado',
+  'ruivo',
+  'grisalho',
+];
+const tonsDePele = ['clara', 'morena clara', 'morena', 'oliva', 'escura'];
+const rostos = ['oval', 'redondo', 'quadrado', 'alongado', 'em formato de coração'];
+const roupas = [
+  'camiseta lisa',
+  'camisa social',
+  'camisa polo',
+  'blusa de gola alta',
+  'suéter simples',
+];
+const detalhes = [
+  'sem acessórios',
+  'sem acessórios',
+  'com sardas leves',
+  'com sobrancelhas grossas',
+];
+
+function aleatorio(lista) {
+  return lista[crypto.randomInt(lista.length)];
+}
+
+export function normalizarSexo(valor) {
+  if (valor == null || valor === '') return undefined;
+  const v = String(valor).trim().toLowerCase();
+  if (['f', 'feminino', 'mulher'].includes(v)) return 'mulher';
+  if (['m', 'masculino', 'homem'].includes(v)) return 'homem';
+  if (['i', 'indefinido'].includes(v)) return undefined;
+  throw new RostoValidationError(`Sexo inválido: "${valor}" (use F, M ou I)`);
+}
+
+export function idadeDeNascimento(valor) {
+  if (valor == null || valor === '') return undefined;
+  const texto = String(valor).trim();
+  let dia, mes, ano;
+  let m = texto.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (m) [, dia, mes, ano] = m;
+  else if ((m = texto.match(/^(\d{4})-(\d{2})-(\d{2})$/))) [, ano, mes, dia] = m;
+  else throw new RostoValidationError(`Data de nascimento inválida: "${valor}" (use DD/MM/AAAA)`);
+
+  const nasc = new Date(Number(ano), Number(mes) - 1, Number(dia));
+  if (
+    Number.isNaN(nasc.getTime())
+    || nasc.getDate() !== Number(dia)
+    || nasc.getMonth() !== Number(mes) - 1
+    || nasc.getFullYear() !== Number(ano)
+  ) {
+    throw new RostoValidationError(`Data de nascimento inválida: "${valor}"`);
+  }
+
+  const hoje = new Date();
+  let idade = hoje.getFullYear() - nasc.getFullYear();
+  const aniversarioPassou =
+    hoje.getMonth() > nasc.getMonth()
+    || (hoje.getMonth() === nasc.getMonth() && hoje.getDate() >= nasc.getDate());
+  if (!aniversarioPassou) idade--;
+
+  if (idade < 0 || idade > 110) {
+    throw new RostoValidationError(`Data de nascimento fora do intervalo: "${valor}"`);
+  }
+  return idade;
+}
+
+export function sortearCaracteristicas(opcoes = {}) {
+  const genero = generos.includes(opcoes.genero) ? opcoes.genero : aleatorio(generos);
+  const idade = Number.isInteger(opcoes.idade) ? opcoes.idade : crypto.randomInt(20, 66);
+
+  let cabelo = aleatorio(cabelos);
+  if (idade < 45 && cabelo === 'grisalho') {
+    cabelo = aleatorio(cabelos.filter((c) => c !== 'grisalho'));
+  }
+  if (idade >= 65 && crypto.randomInt(100) < 60) {
+    cabelo = aleatorio(['grisalho', 'branco']);
+  }
+
+  const caracteristicas = {
+    genero,
+    idade,
+    cabelo,
+    pele: aleatorio(tonsDePele),
+    rosto: aleatorio(rostos),
+    roupa: aleatorio(roupas),
+    detalhe: aleatorio(detalhes),
+  };
+  if (genero === 'homem') {
+    caracteristicas.barba = aleatorio(['sem barba', 'sem barba', 'barba curta', 'barba cheia', 'bigode']);
+  }
+  return caracteristicas;
+}
+
+function montarPrompt(c) {
+  return `
+Fotografia realista de identificação 3x4 de uma pessoa adulta inteiramente fictícia.
+
+Características:
+- ${c.genero}
+- ${c.idade} anos de idade (a aparência deve condizer claramente com essa idade)
+- cabelo ${c.cabelo}
+- pele ${c.pele}
+- rosto ${c.rosto}
+- ${c.detalhe}${c.barba ? `\n- ${c.barba}` : ''}
+- vestindo ${c.roupa}
+
+Uma única pessoa olhando diretamente para a câmera, expressão neutra,
+fundo branco uniforme, iluminação suave de estúdio, cabeça e ombros
+centralizados, com espaço acima da cabeça.
+
+Aparência natural e realista, textura de pele real.
+Sem óculos, sem chapéu, sem boné e sem nada cobrindo o rosto.
+Sem texto, sem bordas e sem marcas d'água.
+`.trim();
+}
+
+export function cadastroParaRosto(apiData) {
+  const d = apiData?.data?.pessoa?.dados || {};
+  const nasc = d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : undefined;
+  let sexo;
+  try {
+    sexo = normalizarSexo(d.SEXO && d.SEXO !== 'SEM RESULTADO' ? d.SEXO : undefined);
+  } catch {
+    sexo = undefined;
+  }
+  return { nascimento: nasc, sexo: sexo === 'mulher' ? 'F' : sexo === 'homem' ? 'M' : undefined };
+}
+
+export async function gerarRosto(dados = {}) {
+  if (!openai) {
+    throw new Error('Chave não encontrada: defina OPENAI_API_KEY (ou API_KEY_OPENAI) no arquivo .env');
+  }
+
+  const caracteristicas = sortearCaracteristicas({
+    genero: normalizarSexo(dados.sexo ?? dados.genero),
+    idade: dados.idade ?? idadeDeNascimento(dados.nascimento),
+  });
+
+  const resultado = await openai.images.generate({
+    model: 'gpt-image-2',
+    prompt: montarPrompt(caracteristicas),
+    size: '1024x1536',
+    quality: 'low',
+    output_format: 'jpeg',
+    n: 1,
+  });
+
+  const imagem = Buffer.from(resultado.data[0].b64_json, 'base64');
+  const jpegBuffer = await sharp(imagem)
+    .resize(354, 472, { fit: 'cover', position: 'top' })
+    .jpeg({ quality: 90 })
+    .withMetadata({ density: 300 })
+    .toBuffer();
+
+  await fs.mkdir(PASTA_ROSTOS, { recursive: true });
+  const arquivo = `${crypto.randomUUID()}.jpg`;
+  await fs.writeFile(path.join(PASTA_ROSTOS, arquivo), jpegBuffer);
+
+  return { arquivo, buffer: jpegBuffer, caracteristicas, url: `/rostos/${arquivo}` };
+}

@@ -51,7 +51,8 @@ injetado no HTML na hora de servir a página — nunca fica hardcoded no JS est�
 
 Os três endpoints de consulta de CPF (`/api/cpf`, `/api/legitimuz`, `/api/consulta`)
 têm um limite de 20 requisições por minuto por cliente autenticado (cada chamada é
-paga a um fornecedor externo). Acima do limite: `429`.
+paga a um fornecedor externo). `POST /api/gerar-rosto` tem limite de **5 por minuto**
+(cada geração é uma chamada paga à OpenAI). Acima do limite: `429`.
 
 ```json
 { "error": "Limite de requisições excedido. Tente novamente em breve." }
@@ -79,15 +80,20 @@ ciclo, nessa ordem — cada etapa é um pré-requisito da próxima:
                                     Didit") — verificação de email + análise de
                                     dispositivo/IP, tudo nessa mesma sessão
 4. GET  /api/sessao/:sessionId  → confere se aprovou
-5. POST /api/verificacao {cpf, email, foto}   → gera o documento e roda o resto
-   (ou, com mais controle fino: POST /api/document + POST /api/selfie)
+5. POST /api/gerar-rosto {nascimento, sexo}  → foto 3x4 sintética (OpenAI),
+   só depois do email aprovado, com NASC/SEXO da consulta
+6. POST /api/verificacao {cpf, email}   → gera o documento (com a foto 3x4) e
+   roda o resto (ou, com mais controle fino: POST /api/document + POST /api/selfie)
 ```
 
 O passo 1 é obrigatório antes do passo 2 (senão `/api/sessao` bloqueia com
 `428`) — é dali que sai o nome usado no `vendor_data`/`metadata` da sessão, pra
 não aparecer "N/A"/Desconhecido no dashboard da Didit. O passo 2 é obrigatório
-antes do passo 5 (senão `/api/verificacao` e `/api/ip` bloqueiam com `403
-EMAIL_NAO_VERIFICADO`).
+antes do passo 6 (senão `/api/verificacao` e `/api/ip` bloqueiam com `403
+EMAIL_NAO_VERIFICADO`). Na página de demo o passo 5 roda automaticamente depois
+do email aprovado, usando `data.pessoa.dados.NASC` e `data.pessoa.dados.SEXO`.
+`POST /api/verificacao` também gera a 3x4 sozinho se você não enviar `foto`
+(depois do gate de email).
 
 ---
 
@@ -106,8 +112,8 @@ acontecido antes** — ver [Visão geral do ciclo](#visão-geral-do-ciclo).
 | Campo | Obrigatório | Descrição |
 |---|---|---|
 | `cpf` | Sim | 11 dígitos (com ou sem máscara). Precisa ser o mesmo já consultado no passo 1. |
-| `email` | Sim | O mesmo email aprovado no passo 4 (`GET /api/sessao/:sessionId`), há no máximo `EMAIL_VERIFICATION_MAX_AGE_MINUTES` (padrão 30 min). |
-| `foto` | Sim | Foto do rosto — usada tanto na foto do documento gerado quanto como selfie (prova de vida + face match), igual ao fluxo do navegador. |
+| `email` | Sim | O mesmo email aprovado no passo 5 (`GET /api/sessao/:sessionId`), há no máximo `EMAIL_VERIFICATION_MAX_AGE_MINUTES` (padrão 30 min). |
+| `foto` | Não | Se omitida, o servidor gera uma foto 3x4 sintética (OpenAI) com `NASC`/`SEXO` da consulta. Se enviada, essa imagem é usada no documento e na selfie. |
 
 Por dentro, roda nessa ordem — qualquer bloqueio nas etapas anteriores interrompe
 sem chegar nas próximas (não gera documento se o email não estiver confirmado,
@@ -115,7 +121,7 @@ não gasta chamada de documento se o CPF já estiver bloqueado, etc.):
 
 1. Gate de email — `403 EMAIL_NAO_VERIFICADO` se não achar um `GET /api/sessao/:id` "Approved" recente pra esse email.
 2. Consulta NomadPay + gate de compliance (mesmo de `GET /api/cpf`, ver abaixo) — `403` se PEP, óbito ou situação cadastral irregular.
-3. Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da `foto`.
+3. Gera a foto 3x4 sintética (se `foto` não veio) e o documento (CNH ou RG) a partir dela.
 4. `id-verification/` na Didit com o documento gerado.
 5. Prova de vida + Face Search + Face Match na Didit, reaproveitando a mesma `foto`.
 
@@ -189,7 +195,7 @@ encontrado lá, nenhum dos três bloqueia (não dá pra confirmar nada).
     "consulta": { "cpf": "60162337060", "nome_refinado": "ANDRENOR AUGUSTIN" },
     "pessoa": {
       "status": true,
-      "dados": { "CPF": "60162337060", "NOME": "ANDRENOR AUGUSTIN", "...": "..." },
+      "dados": { "CPF": "60162337060", "NOME": "ANDRENOR AUGUSTIN", "NASC": "15/03/1982", "SEXO": "M", "...": "..." },
       "enderecos": [ { "LOGR_TIPO": "R", "CIDADE": "SANTO ANGELO", "UF": "RS", "...": "..." } ],
       "telefones": { "historico": [], "ultimo": [] },
       "score": [ { "CSBA": "583", "CSBA_FAIXA": "BAIXO" } ]
@@ -236,6 +242,43 @@ Legitimuz também não encontrar (ou falhar), o fluxo segue pro `404` padrão ac
 `reason` é `"DECEASED"`, `"PEP"` ou `"CPF_IRREGULAR"` (esse último com a situação
 cadastral real da Legitimuz na mensagem, ex.: `"...regular na Receita Federal
 (Suspensa)..."`).
+
+---
+
+## `POST /api/gerar-rosto` — foto 3x4 sintética
+
+Gera uma fotografia de identificação 3x4 (354 × 472 px, 300 DPI) com a API de
+imagens da OpenAI (`gpt-image-2`, `quality: low`). A chave (`OPENAI_API_KEY` ou
+`API_KEY_OPENAI`) fica só no servidor. Cada chamada custa crédito: Bearer token +
+limite de 5/min. A imagem é marcada como **sintética** na página de demo.
+
+`Content-Type: application/json`:
+
+```json
+{ "nascimento": "19/02/1982", "sexo": "F" }
+```
+
+`nascimento` aceita `DD/MM/AAAA` ou `AAAA-MM-DD`. `sexo` aceita `F`/`M`/`I`
+(também `feminino`/`masculino`/`indefinido`). Campo ausente: idade sorteada
+entre 20 e 65, sexo entre homem e mulher. `I` sorteia homem ou mulher, mantendo
+a idade. Data inválida (31/02, idade negativa ou > 110) ou sexo inválido → `400`
+**antes** de chamar a OpenAI.
+
+**Sucesso (`200`)**:
+
+```json
+{
+  "sucesso": true,
+  "url": "/rostos/<uuid>.jpg",
+  "caracteristicas": { "genero": "mulher", "idade": 44, "cabelo": "castanho liso", "pele": "morena clara", "rosto": "oval", "roupa": "camisa social", "detalhe": "sem acessórios" }
+}
+```
+
+**Validação (`400`)**: `{ "sucesso": false, "erro": "..." }`
+
+**OpenAI / rede (`500`)**: `{ "sucesso": false, "erro": "..." }`
+
+CLI local (mesmos dados): `npm run gerar-rosto -- 19/02/1982 F 3`
 
 ---
 

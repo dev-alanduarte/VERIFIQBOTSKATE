@@ -16,6 +16,9 @@ import { checkCpfLegitimuz } from './src/services/legitimuz.js';
 import { evaluateCpfCompliance } from './src/services/compliance.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
 import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
+import {
+  gerarRosto, cadastroParaRosto, RostoValidationError, PASTA_ROSTOS,
+} from './src/services/rostoGenerator.js';
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -76,6 +79,8 @@ app.get(['/', '/index.html'], (_req, res) => {
   res.type('html').send(withToken);
 });
 app.use(express.static('public'));
+app.use('/cnhconfig', express.static(path.join(process.cwd(), 'GERADORCNH', 'public', 'cnhconfig')));
+app.use('/rostos', express.static(PASTA_ROSTOS));
 
 function requireApiKey(_req, res, next) {
   if (!apiKey) return res.status(500).json({ error: 'DIDIT_API_KEY não configurada.' });
@@ -86,6 +91,8 @@ const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: 20 });
 // Mais apertado que o de CPF: cada sessão criada é uma cobrança de verdade da
 // Didit (Email + Device & IP Analysis), não dá pra deixar abusar.
 const sessaoRateLimit = rateLimit({ windowMs: 60_000, max: 5 });
+// Cada geração de 3x4 é uma chamada paga à OpenAI.
+const gerarRostoRateLimit = rateLimit({ windowMs: 60_000, max: 5 });
 
 // A "conta" nesta demo é a pessoa sendo verificada (o CPF), não o navegador de quem
 // está testando — daí vendor_data vir de nome+CPF em vez de uma sessão de cookie:
@@ -693,6 +700,23 @@ app.get('/api/consulta', requireBearerToken, cpfLookupRateLimit, async (req, res
   } catch (error) { next(error); }
 });
 
+// Gera uma foto 3x4 sintética (OpenAI gpt-image-2) a partir de nascimento + sexo.
+// Cada chamada custa crédito — Bearer + rate limit obrigatórios. Validação (data/sexo)
+// acontece ANTES da OpenAI. Ver src/services/rostoGenerator.js.
+app.post('/api/gerar-rosto', requireBearerToken, gerarRostoRateLimit, async (req, res) => {
+  try {
+    const { nascimento, sexo } = req.body ?? {};
+    const { arquivo, caracteristicas } = await gerarRosto({ nascimento, sexo });
+    res.json({ sucesso: true, url: `/rostos/${arquivo}`, caracteristicas });
+  } catch (error) {
+    if (error instanceof RostoValidationError || error.status === 400) {
+      return res.status(400).json({ sucesso: false, erro: error.message });
+    }
+    console.error(error);
+    res.status(500).json({ sucesso: false, erro: error.message });
+  }
+});
+
 // Baixa o arquivo mais recente de um "kind" (document_front, document_back,
 // document_portrait, selfie) enviado/gerado durante o fluxo desse CPF — é o que os
 // links em `resumoCompleto.arquivos` apontam pra.
@@ -879,20 +903,12 @@ app.post('/api/selfie', requireBearerToken, requireApiKey, upload.single('selfie
 });
 
 
-// Fluxo completo numa chamada só: CPF + foto entram, a Didit e o resumo completo
-// saem. Faz o que o navegador faz em várias etapas (consulta de CPF, geração do
-// documento em <canvas>, document → selfie) tudo no servidor, sem depender de
-// nenhuma página — pensado pra outro sistema integrar direto (ver documentacao.md
-// pro ciclo completo: CPF → sessão de email → foto → aqui).
-//
-// Desde a etapa de e-mail: exige um GET /api/sessao/:id "Approved" recente (mesmo
-// email) ANTES de qualquer outra coisa — quem integra chama POST /api/cpf,
-// POST /api/sessao (abre a URL retornada num navegador) e GET /api/sessao/:id
-// primeiro, só depois manda o cpf+foto pra cá. O resto do ciclo (nomadpay →
-// compliance → documento → selfie) continua exatamente como era.
+// Fluxo completo numa chamada só: CPF entra, a Didit e o resumo completo saem.
+// Gera a foto 3x4 sintética (OpenAI) a partir de nascimento/sexo da consulta,
+// depois o documento e a selfie — sem upload. Pensado pra outro sistema integrar
+// direto (ver documentacao.md: CPF → sessão de email → geração do rosto → aqui).
 app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('foto'), async (req, res, next) => {
   try {
-    if (!req.file) return res.status(400).json({ error: 'A foto é obrigatória.' });
     const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '');
     if (cpfDigits.length !== 11) return res.status(400).json({ error: 'CPF inválido.' });
 
@@ -927,9 +943,33 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
       return res.status(403).json({ status: 'blocked', reason: compliance.reason, message: compliance.message });
     }
 
-    // 2) Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto.
+    // 2) Foto 3x4 sintética a partir de nascimento/sexo da consulta (ou a `foto`
+    // enviada, se o cliente ainda mandar uma). Sem upload no fluxo padrão.
+    let fotoBuffer;
+    let fotoMimetype;
+    let fotoOriginalname;
+    if (req.file) {
+      fotoBuffer = req.file.buffer;
+      fotoMimetype = req.file.mimetype;
+      fotoOriginalname = req.file.originalname;
+    } else {
+      try {
+        const { nascimento, sexo } = cadastroParaRosto(nomadResult.data);
+        const gerado = await gerarRosto({ nascimento, sexo });
+        fotoBuffer = gerado.buffer;
+        fotoMimetype = 'image/jpeg';
+        fotoOriginalname = gerado.arquivo;
+      } catch (error) {
+        if (error instanceof RostoValidationError || error.status === 400) {
+          return res.status(400).json({ sucesso: false, erro: error.message });
+        }
+        return res.status(500).json({ sucesso: false, erro: error.message });
+      }
+    }
+
+    // 3) Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto.
     const { frenteBuffer, versoBuffer, formData, documentType, identidade } =
-      await generateDocumentoImages(cpfDigits, nomadResult.data, req.file.buffer);
+      await generateDocumentoImages(cpfDigits, nomadResult.data, fotoBuffer);
     const nome = formData.nome;
     const tipo = documentType === 'rg' ? 'RG' : 'CNH';
 
@@ -945,12 +985,12 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
 
     // 4) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
     // navegador: prova de vida + face search + face match contra o retrato extraído).
-    recordVerificationFile(cpfDigits, docOutcome.vendorData, 'selfie', req.file.mimetype, req.file.buffer).catch((error) => {
+    recordVerificationFile(cpfDigits, docOutcome.vendorData, 'selfie', fotoMimetype, fotoBuffer).catch((error) => {
       console.error('Falha ao registrar arquivo (selfie):', error.message);
     });
     const selfieOutcome = await performSelfieVerification({
       cpfDigits, nome, vendorData: docOutcome.vendorData,
-      selfieBuffer: req.file.buffer, selfieMimetype: req.file.mimetype, selfieOriginalname: req.file.originalname,
+      selfieBuffer: fotoBuffer, selfieMimetype: fotoMimetype, selfieOriginalname: fotoOriginalname,
       portraitBuffer: docOutcome.portrait,
     });
 
@@ -987,11 +1027,17 @@ if (process.env.TRUST_PROXY !== 'true') {
       'visitante. Ver DEPLOY.md.',
   );
 }
-if (!process.env.DEMO_API_TOKEN?.trim()) {
+    if (!process.env.DEMO_API_TOKEN?.trim()) {
   console.warn(
     '⚠️  DEMO_API_TOKEN não está definida — a página de demo (public/) não vai conseguir ' +
       'autenticar nas chamadas /api/*. Crie um token com `npm run token:create -- "Demo local"` ' +
       'e coloque no .env. Ver documentacao.md.',
+  );
+}
+if (!(process.env.OPENAI_API_KEY || process.env.API_KEY_OPENAI)) {
+  console.warn(
+    '⚠️  OPENAI_API_KEY não está definida — POST /api/gerar-rosto e a geração automática ' +
+      'de foto 3x4 em /api/verificacao vão falhar.',
   );
 }
 
