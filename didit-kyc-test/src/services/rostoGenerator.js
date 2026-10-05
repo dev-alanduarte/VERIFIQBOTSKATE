@@ -120,24 +120,27 @@ export function sortearCaracteristicas(opcoes = {}) {
 
 function montarPrompt(c) {
   return `
-Fotografia realista de identificação 3x4 de uma pessoa adulta inteiramente fictícia.
+Foto 3x4 de documento oficial, tirada em cabine fotográfica com câmera digital real
+(passaporte/CNH), de uma pessoa adulta brasileira fictícia.
+
+NÃO é ilustração, NÃO é pintura, NÃO é CGI, NÃO é 3D, NÃO é cartoon,
+NÃO é filtro de beleza nem pele airbrush.
 
 Características:
 - ${c.genero}
-- ${c.idade} anos de idade (a aparência deve condizer claramente com essa idade)
-- cabelo ${c.cabelo}
-- pele ${c.pele}
-- rosto ${c.rosto}
-- ${c.detalhe}${c.barba ? `\n- ${c.barba}` : ''}
-- vestindo ${c.roupa}
+- ${c.idade} anos (aparência condizente com essa idade: poros, rugas leves se couber, volume do rosto)
+- cabelo ${c.cabelo}, fios visíveis e naturais
+- pele ${c.pele}, com poros, textura, pequenas manchas ou brilho oleoso irregular
+- rosto ${c.rosto}, assimetria facial leve e natural
+- ${c.detalhe}${c.barba ? `\n- ${c.barba}, pelos com densidade irregular` : ''}
+- vestindo ${c.roupa} simples, tecido com trama visível
 
-Uma única pessoa olhando diretamente para a câmera, expressão neutra,
-fundo branco uniforme, iluminação suave de estúdio, cabeça e ombros
-centralizados, com espaço acima da cabeça.
+Uma única pessoa, olhar direto na lente, expressão neutra de foto de identidade.
+Cabeça e ombros centralizados, espaço acima da cabeça.
+Fundo branco uniforme, flash de estúdio suave, lente 50–85 mm, f/5.6.
+Fotografia nítida, realista, como retrato biométrico de DETRAN.
 
-Aparência natural e realista, textura de pele real.
-Sem óculos, sem chapéu, sem boné e sem nada cobrindo o rosto.
-Sem texto, sem bordas e sem marcas d'água.
+Sem óculos, chapéu, boné, texto, borda ou marca d'água.
 `.trim();
 }
 
