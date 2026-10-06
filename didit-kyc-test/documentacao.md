@@ -92,8 +92,8 @@ não aparecer "N/A"/Desconhecido no dashboard da Didit. O passo 2 é obrigatóri
 antes do passo 6 (senão `/api/verificacao` e `/api/ip` bloqueiam com `403
 EMAIL_NAO_VERIFICADO`). Na página de demo o passo 5 roda automaticamente depois
 do email aprovado, usando `data.pessoa.dados.NASC` e `data.pessoa.dados.SEXO`.
-`POST /api/verificacao` também gera a 3x4 sozinho se você não enviar `foto`
-(depois do gate de email).
+`POST /api/verificacao` gera a 3x4 sozinho depois do gate de email — não aceita
+mais `foto` enviada pelo cliente.
 
 ---
 
@@ -113,7 +113,10 @@ acontecido antes** — ver [Visão geral do ciclo](#visão-geral-do-ciclo).
 |---|---|---|
 | `cpf` | Sim | 11 dígitos (com ou sem máscara). Precisa ser o mesmo já consultado no passo 1. |
 | `email` | Sim | O mesmo email aprovado no passo 5 (`GET /api/sessao/:sessionId`), há no máximo `EMAIL_VERIFICATION_MAX_AGE_MINUTES` (padrão 30 min). |
-| `foto` | Não | Se omitida, o servidor gera uma foto 3x4 sintética (OpenAI) com `NASC`/`SEXO` da consulta. Se enviada, essa imagem é usada no documento e na selfie. |
+
+Não existe mais campo de foto — a 3x4 sintética (OpenAI) é **sempre** gerada pelo
+servidor a partir de `NASC`/`SEXO` da consulta, usada no documento e na selfie.
+Enviar um arquivo em `foto` não tem efeito nenhum, é ignorado.
 
 Por dentro, roda nessa ordem — qualquer bloqueio nas etapas anteriores interrompe
 sem chegar nas próximas (não gera documento se o email não estiver confirmado,
@@ -121,9 +124,9 @@ não gasta chamada de documento se o CPF já estiver bloqueado, etc.):
 
 1. Gate de email — `403 EMAIL_NAO_VERIFICADO` se não achar um `GET /api/sessao/:id` "Approved" recente pra esse email.
 2. Consulta NomadPay + gate de compliance (mesmo de `GET /api/cpf`, ver abaixo) — `403` se PEP, óbito ou situação cadastral irregular.
-3. Gera a foto 3x4 sintética (se `foto` não veio) e o documento (CNH ou RG) a partir dela.
+3. Gera a foto 3x4 sintética (sempre, via OpenAI) e o documento (CNH ou RG) a partir dela.
 4. `id-verification/` na Didit com o documento gerado.
-5. Prova de vida + Face Search + Face Match na Didit, reaproveitando a mesma `foto`.
+5. Prova de vida + Face Search + Face Match na Didit, reaproveitando a mesma foto sintética.
 
 **Sucesso (`200`)** — mesmo formato de `POST /api/selfie`, com `tipo`/`nome` do
 documento gerado:
@@ -156,7 +159,7 @@ quando já foram calculados (a partir da 3ª etapa em diante):
 
 - Email ainda não confirmado → `403 {"status":"blocked","reason":"EMAIL_NAO_VERIFICADO",...}` (ver [Visão geral do ciclo](#visão-geral-do-ciclo)).
 - CPF não encontrado → `404` (mesmo formato de `GET /api/cpf`).
-- CPF bloqueado por PEP/óbito/situação cadastral irregular → `403 {"status":"blocked","reason":"DECEASED"|"PEP"|"CPF_IRREGULAR",...}`.
+- CPF bloqueado por PEP/óbito/situação cadastral irregular (conforme `BLOCK_*` no `.env` — por padrão só óbito) → `403 {"status":"blocked","reason":"DECEASED"|"PEP"|"CPF_IRREGULAR",...}`.
 - Rosto já usado num documento de outro CPF → `409` (mesmo de `POST /api/document`).
 - Prova de vida reprovada / revisão manual → `400`/`202` (mesmo de `POST /api/selfie`), com `resumoCompleto`.
 - Rosto duplicado na selfie (mesmo do mesmo CPF num lote anterior — ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) → `409` (mesmo de `POST /api/selfie`), sem `resumoCompleto`.
@@ -174,16 +177,30 @@ endereços, registros de CNH, telefones, e-mails, score etc.). Usada também pel
 gerador de documento no navegador — por isso a resposta de sucesso mantém o formato
 cru da NomadPay, sem transformação.
 
-Antes de devolver os dados, roda um **gate de compliance**: PEP (Pessoa Exposta
-Politicamente), óbito e situação cadastral irregular na Receita Federal bloqueiam
-a geração do documento. Usa **exclusivamente a Legitimuz** como fonte desses três
-sinais (`kyc_pep.is_pep`, `basic_data.is_deceased`, `basic_data.document_status`)
-— a NomadPay **não** é usada pra isso, mesmo que ela também tenha campos parecidos
+Antes de devolver os dados, roda um **gate de compliance** pra três sinais: PEP
+(Pessoa Exposta Politicamente), óbito e situação cadastral irregular na Receita
+Federal. Usa **exclusivamente a Legitimuz** como fonte desses três sinais
+(`kyc_pep.is_pep`, `basic_data.is_deceased`, `basic_data.document_status`) — a
+NomadPay **não** é usada pra isso, mesmo que ela também tenha campos parecidos
 (`pep.is_pep`, `perfil_socioeconomico[].FLAG_OBITO`/`STATUS_RECEITA_FEDERAL`): ela
 já teve casos de dizer que o titular estava vivo/regular pra um CPF que a
 Legitimuz já registra como falecido/irregular, então só a Legitimuz decide. Se
 `LEGITIMUZ_API_KEY` não estiver configurada, a consulta falhar, ou o CPF não for
 encontrado lá, nenhum dos três bloqueia (não dá pra confirmar nada).
+
+**Cada um dos três pode ligar/desligar o bloqueio por `.env`** (ver [Variáveis de
+ambiente](#variáveis-de-ambiente-novas)) — por padrão só **óbito** bloqueia:
+
+| Sinal | Variável | Padrão |
+|---|---|---|
+| Óbito | `BLOCK_DECEASED` | bloqueia (`true`, a menos que seja `"false"`) |
+| PEP | `BLOCK_PEP` | **não** bloqueia (só se for `"true"`) |
+| Situação cadastral irregular | `BLOCK_CPF_IRREGULAR` | **não** bloqueia (só se for `"true"`) |
+
+Os três sinais (`pep`, `deceased`, `cpfIrregular`, `situacaoCadastral`) são
+calculados sempre, independente de bloquear ou não — só não aparecem na resposta
+de sucesso hoje (só saem na mensagem de erro quando o sinal em questão está
+configurado pra bloquear).
 
 **Sucesso (`200`)** — corpo idêntico ao devolvido pela NomadPay:
 
@@ -756,6 +773,10 @@ docker-compose down -v         # parar e apagar os dados do Postgres
 | `DIDIT_IP_WORKFLOW_ID` | Para `POST /api/sessao` | `workflow_id` (Console da Didit) de um workflow com os módulos **Email** + **Device & IP Analysis** habilitados juntos. Sem isso, `POST /api/sessao` responde `500`. |
 | `EMAIL_VERIFICATION_MAX_AGE_MINUTES` | Não (padrão `30`) | Prazo que um email "Approved" em `GET /api/sessao/:id` continua valendo pra `/api/verificacao` e `/api/ip`. |
 | `CPF_CONSULTA_MAX_AGE_MINUTES` | Não (padrão `30`) | Prazo que uma consulta de CPF (`/api/cpf`, `/api/legitimuz` ou `/api/consulta`) continua valendo pra `POST /api/sessao` aceitar sem pedir a consulta de novo. |
+| `OPENAI_API_KEY` (ou `API_KEY_OPENAI`) | Para `POST /api/gerar-rosto` e a foto automática em `POST /api/verificacao` | Chave da OpenAI (`gpt-image-2`). Sem ela, os dois falham (`500` com mensagem clara) — o servidor avisa no boot se estiver faltando. |
+| `BLOCK_DECEASED` | Não (padrão bloqueia) | Se for exatamente `"false"`, óbito (Legitimuz) deixa de bloquear a geração do documento. |
+| `BLOCK_PEP` | Não (padrão não bloqueia) | Se for exatamente `"true"`, PEP (Legitimuz) passa a bloquear a geração do documento. |
+| `BLOCK_CPF_IRREGULAR` | Não (padrão não bloqueia) | Se for exatamente `"true"`, situação cadastral diferente de "regular" (Legitimuz) passa a bloquear a geração do documento. |
 
 ## Segurança
 

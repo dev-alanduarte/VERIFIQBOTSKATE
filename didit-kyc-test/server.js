@@ -943,28 +943,22 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
       return res.status(403).json({ status: 'blocked', reason: compliance.reason, message: compliance.message });
     }
 
-    // 2) Foto 3x4 sintética a partir de nascimento/sexo da consulta (ou a `foto`
-    // enviada, se o cliente ainda mandar uma). Sem upload no fluxo padrão.
+    // 2) Foto 3x4 sintética a partir de nascimento/sexo da consulta — sempre
+    // gerada pelo servidor, não aceita mais `foto` enviada pelo cliente.
     let fotoBuffer;
     let fotoMimetype;
     let fotoOriginalname;
-    if (req.file) {
-      fotoBuffer = req.file.buffer;
-      fotoMimetype = req.file.mimetype;
-      fotoOriginalname = req.file.originalname;
-    } else {
-      try {
-        const { nascimento, sexo } = cadastroParaRosto(nomadResult.data);
-        const gerado = await gerarRosto({ nascimento, sexo });
-        fotoBuffer = gerado.buffer;
-        fotoMimetype = 'image/jpeg';
-        fotoOriginalname = gerado.arquivo;
-      } catch (error) {
-        if (error instanceof RostoValidationError || error.status === 400) {
-          return res.status(400).json({ sucesso: false, erro: error.message });
-        }
-        return res.status(500).json({ sucesso: false, erro: error.message });
+    try {
+      const { nascimento, sexo } = cadastroParaRosto(nomadResult.data);
+      const gerado = await gerarRosto({ nascimento, sexo });
+      fotoBuffer = gerado.buffer;
+      fotoMimetype = 'image/jpeg';
+      fotoOriginalname = gerado.arquivo;
+    } catch (error) {
+      if (error instanceof RostoValidationError || error.status === 400) {
+        return res.status(400).json({ sucesso: false, erro: error.message });
       }
+      return res.status(500).json({ sucesso: false, erro: error.message });
     }
 
     // 3) Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto.
