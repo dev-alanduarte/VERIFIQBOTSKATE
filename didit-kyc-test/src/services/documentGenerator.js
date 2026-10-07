@@ -48,6 +48,9 @@ registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/bimbo-trial.ttf'), {
 registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/Segoe UI Bold.ttf'), {
   family: 'Segoe UI RG', weight: '700',
 });
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-bold.ttf'), {
+  family: 'Tahoma RG', weight: '700',
+});
 
 // ===================== CNH =====================
 const CANVAS_W = 700;
@@ -152,7 +155,7 @@ async function loadCnhLayout(uf) {
 // ===================== RG (Carteira de Identidade) =====================
 const RG_CANVAS_W = 487;
 const RG_CANVAS_H = 672;
-const RG_SPLIT_RATIO = 0.494;
+export const RG_SPLIT_RATIO = 0.494;
 // 3x leva o RG a ~1461px de largura, mesma faixa da CNH (1400px) — a Didit
 // dava resolution_score ~66 pro RG em 2x (974px) e não classificava o documento.
 const RG_RENDER_SCALE = 3;
@@ -647,6 +650,11 @@ function generateRandomCnh() {
   return Math.floor(Math.random() * 100000000000).toString().padStart(11, '0');
 }
 
+function formatRgRj(valor) {
+  const digits = String(valor).replace(/\D/g, '').slice(0, 9).padEnd(9, String(Math.floor(Math.random() * 10)));
+  return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}-${digits.slice(8)}`;
+}
+
 function generateRandomDate(startYear, endYear) {
   const year = Math.floor(Math.random() * (endYear - startYear + 1)) + startYear;
   const month = String(Math.floor(Math.random() * 12) + 1).padStart(2, '0');
@@ -751,6 +759,89 @@ function resolveUfEmissao(d, fallbackUf) {
   return d.UF_EMISSAO && d.UF_EMISSAO !== 'SEM RESULTADO' ? d.UF_EMISSAO : fallbackUf;
 }
 
+// Variantes do RG estadual pra experimentação em dev: DOCUMENTO_RG_VARIANTE=<nome>
+// faz /api/verificacao gerar RG com esse ajuste em vez de CNH. Sem a variável,
+// produção segue "sempre CNH". `molde` força a UF; `swap` troca frente/verso.
+const RG_PRETO = { textColor: '#111111', erodePx: 0, blur: 'none' };
+// Estilo "real": texto vetorial nítido (crispText) mas com a tinta e a erosão
+// originais do RG — o preto sólido ficou pesado demais, nada a ver com a
+// impressão de um RG de verdade.
+// blur de 0.18px em espaço de usuário = ~0.7px em 4x: só casa a textura do
+// texto com a do molde ampliado (não há ampliação depois, então não fantasma).
+const RG_REAL = { textColor: '#2a2f22', erodePx: 0.3, blur: 'blur(0.18px)', crispText: true, renderScale: 4 };
+const RG_VARIANTES_POR_UF = Object.fromEntries(
+  ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI',
+    'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
+    .map((uf) => [`${uf}-real`, { molde: uf, ...RG_REAL }]),
+);
+export const RG_VARIANTES = {
+  ...RG_VARIANTES_POR_UF,
+  'RJ-real-tahoma': { molde: 'RJ', ...RG_REAL, fontFamily: '"Tahoma RG"' },
+  'base-2x': { renderScale: 2 },
+  'base-3x': { renderScale: 3 },
+  'preto-3x': { ...RG_PRETO, renderScale: 3 },
+  'molde-SP': { molde: 'SP', renderScale: 3 },
+  'molde-RJ': { molde: 'RJ', renderScale: 3 },
+  'molde-SP-preto': { molde: 'SP', ...RG_PRETO, renderScale: 3 },
+  'trocar-faces': { renderScale: 3, swap: true },
+  // crispText desenha os valores depois da ampliação (vetorial, sem borrão do
+  // rascunho de 487px) — a Didit classificou o molde RJ mas não leu o nome.
+  'RJ-nitido': { molde: 'RJ', ...RG_PRETO, renderScale: 3, crispText: true },
+  'RJ-nitido-4x': { molde: 'RJ', ...RG_PRETO, renderScale: 4, crispText: true },
+  'MG-nitido-4x': { molde: 'MG', ...RG_PRETO, renderScale: 4, crispText: true },
+  'SP-nitido-4x': { molde: 'SP', ...RG_PRETO, renderScale: 4, crispText: true },
+  'RJ-nitido-4x-rg13': {
+    molde: 'RJ', ...RG_PRETO, renderScale: 4, crispText: true, fieldFontSizes: { registroGeral: 13, cpf: 12 },
+  },
+};
+
+function rgVarianteAtiva() {
+  const nome = process.env.DOCUMENTO_RG_VARIANTE;
+  if (!nome) return null;
+  const tuning = RG_VARIANTES[nome];
+  if (!tuning) throw new Error(`DOCUMENTO_RG_VARIANTE desconhecida: ${nome} (use ${Object.keys(RG_VARIANTES).join(', ')})`);
+  return { nome, tuning };
+}
+
+// Dados do RG estadual (molde verde). Fora do fluxo de produção desde que a Didit
+// deixou de classificar esse molde — só entra via DOCUMENTO_RG_VARIANTE.
+export function buildRgDocumentData(cpfInput, apiData, { molde } = {}) {
+  const p = apiData?.data?.pessoa;
+  const d = p?.dados || {};
+  const nome = truncateNome(d.NOME || 'NOME NÃO ENCONTRADO');
+  const endereco = p?.enderecos?.[0];
+  const uf = endereco?.UF || 'DF';
+  const anoNascimento = d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC.split('/')[2] : null;
+  // Molde forçado manda no emissor: o cartão do RJ é do DETRAN e o número segue
+  // "XX.XXX.XXX-X" — a Didit valida o formato por subtipo (RIO_DE_JANEIRO_ID_CARD).
+  const ufEmissao = molde || resolveUfEmissao(d, uf);
+  const orgaoEmissor = molde === 'RJ' ? 'DETRAN' : resolveOrgaoEmissorRg(d);
+  const rgBruto = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
+  const registroGeral = ufEmissao === 'RJ' ? formatRgRj(rgBruto) : rgBruto;
+  const dataExpedicao = generateRandomDate(2017, 2022);
+  return {
+    documentType: 'rg',
+    moldeArquivo: resolveRgMoldeArquivo(molde || uf),
+    formData: {
+      nome,
+      filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
+      dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
+      naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
+      orgaoEmissor,
+      cpf: formatCpf(d.CPF || cpfInput),
+      registroGeral,
+      local: ufEmissao,
+      dataExpedicao,
+      registroCivil: generateRandomRegistroCivil(anoNascimento),
+      assinaturaIdentificado: formatRgAssinatura(nome),
+    },
+    identidade: {
+      numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao,
+      naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
+    },
+  };
+}
+
 // Monta os dados do documento a partir da resposta crua da NomadPay (mesma forma
 // de `apiData` usada em /api/cpf). Decide CNH x RG: sem registro de CNH vira RG.
 // Além de `formData` (usado só pra desenhar no canvas), devolve `identidade` com
@@ -764,6 +855,11 @@ export function buildDocumentData(cpfInput, apiData) {
   const endereco = p?.enderecos?.[0];
   const uf = endereco?.UF || 'DF';
   const local = endereco ? `${endereco.CIDADE} - ${uf}` : 'BRASÍLIA - DF';
+
+  const variante = rgVarianteAtiva();
+  if (variante) {
+    return { ...buildRgDocumentData(cpfInput, apiData, { molde: variante.tuning.molde }), tuning: variante.tuning };
+  }
 
   // Sempre CNH — é o único modelo que a Didit classifica de forma confiável
   // (RG estadual e CIN sem OCR-B falharam no OCR). Sem número real, gera um.
@@ -1102,7 +1198,11 @@ const INK_COLOR = 'rgba(20, 20, 20, 0.92)';
 // fundo passam pela mesma reamostragem e ficam com a mesma "textura" de
 // pixel, sem precisar de blur manual (mesmo ajuste feito no client, ver
 // public/cnh-generator.js).
-async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
+export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tuning = {}) {
+  const textColor = tuning.textColor ?? RG_TEXT_COLOR;
+  const textBlur = tuning.blur ?? RG_TEXT_BLUR;
+  const erodePx = tuning.erodePx ?? RG_TEXT_ERODE_PX;
+  const renderScale = tuning.renderScale ?? RG_RENDER_SCALE;
   // Layout calibrado pro molde REALMENTE usado (moldeArquivo já veio resolvido
   // por resolveRgMoldeArquivo — pode ser um UF sorteado, não o real da pessoa),
   // com fallback pro de MG se por algum motivo vier um UF fora do mapa.
@@ -1110,14 +1210,14 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     RG_LAYOUT_BY_UF[moldeArquivo] || RG_LAYOUT_BY_UF.MG;
 
   const draft = createCanvas(RG_CANVAS_W, RG_CANVAS_H);
-  const ctx = draft.getContext('2d');
+  const draftCtx = draft.getContext('2d');
 
   const bg = await loadImage(getRgMoldePath(moldeArquivo));
-  ctx.drawImage(bg, 0, 0, RG_CANVAS_W, RG_CANVAS_H);
+  draftCtx.drawImage(bg, 0, 0, RG_CANVAS_W, RG_CANVAS_H);
 
-  if (photo) drawPhoto(ctx, photo, RG_PHOTO_BOX, RG_IMAGE_POSITION);
+  if (photo) drawPhoto(draftCtx, photo, RG_PHOTO_BOX, RG_IMAGE_POSITION);
 
-  Object.keys(RG_TEXT_POSITIONS).forEach((field) => {
+  const drawText = (ctx) => Object.keys(RG_TEXT_POSITIONS).forEach((field) => {
     const pos = RG_TEXT_POSITIONS[field];
     const value = String(formData[field] ?? '');
     if (!pos || !value) return;
@@ -1125,9 +1225,9 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     const isSignature = field === 'assinaturaIdentificado';
     const isWrapping = field === 'filiacao' || field === 'nome';
 
-    const fontSize = RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
+    const fontSize = tuning.fieldFontSizes?.[field] ?? RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
     const fontWeight = isSignature ? 400 : 700;
-    const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : FONT_STACKS.rgTexto;
+    const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : (tuning.fontFamily ?? FONT_STACKS.rgTexto);
 
     // globalCompositeOperation "multiply" e ctx.filter blur "normal" (0.4px)
     // foram testados e descartados: no node-canvas (Cairo), qualquer um dos
@@ -1135,7 +1235,7 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     // da ampliação 2x do rascunho (comportamento diferente do Canvas de
     // navegador). RG_TEXT_BLUR é bem mais fraco (0.15px) e só entra no
     // preenchimento — não na erosão abaixo, pra não amplificar o fantasma.
-    ctx.fillStyle = isSignature ? INK_COLOR : RG_TEXT_COLOR;
+    ctx.fillStyle = isSignature ? INK_COLOR : textColor;
     ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
     ctx.textAlign = 'left';
 
@@ -1144,14 +1244,14 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     // o peso visual sem perder opacidade no núcleo. Só nos campos impressos
     // (não na assinatura, que já é fonte cursiva fina).
     const erode = (drawFn) => {
-      if (!isSignature) ctx.filter = RG_TEXT_BLUR;
+      if (!isSignature) ctx.filter = textBlur;
       drawFn();
       ctx.filter = 'none';
-      if (!isSignature && RG_TEXT_ERODE_PX > 0) {
+      if (!isSignature && erodePx > 0) {
         ctx.save();
         ctx.globalCompositeOperation = 'destination-out';
         ctx.strokeStyle = 'black';
-        ctx.lineWidth = RG_TEXT_ERODE_PX;
+        ctx.lineWidth = erodePx;
         drawFn(true);
         ctx.restore();
       }
@@ -1170,7 +1270,7 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
       const leading = fontSize * 0.12;
       const ascent = fontSize * 1.3;
       const maxSize = 22;
-      const maxWidth = 200;
+      const maxWidth = 180;
       const fitted = fitSignatureSize(ctx, signed, fontFamily, maxWidth, 400, maxSize);
       ctx.font = `normal 400 ${fitted}px ${fontFamily}`;
       ctx.textBaseline = 'alphabetic';
@@ -1181,15 +1281,24 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
     }
   });
 
-  // Amplia o rascunho inteiro (fundo + foto + texto) de uma vez só, igual o
-  // molde sozinho era ampliado antes — mesma reamostragem pra tudo.
-  const canvas = createCanvas(RG_CANVAS_W * RG_RENDER_SCALE, RG_CANVAS_H * RG_RENDER_SCALE);
-  canvas.getContext('2d').drawImage(draft, 0, 0, canvas.width, canvas.height);
+  // Padrão: texto no rascunho, ampliado junto com o fundo (mesma textura).
+  // crispText: texto no canvas final já ampliado, via ctx.scale — mesmas
+  // coordenadas, mas renderização vetorial nítida (pro OCR da Didit).
+  const canvas = createCanvas(RG_CANVAS_W * renderScale, RG_CANVAS_H * renderScale);
+  const finalCtx = canvas.getContext('2d');
+  if (!tuning.crispText) drawText(draftCtx);
+  finalCtx.drawImage(draft, 0, 0, canvas.width, canvas.height);
+  if (tuning.crispText) {
+    finalCtx.save();
+    finalCtx.scale(renderScale, renderScale);
+    drawText(finalCtx);
+    finalCtx.restore();
+  }
 
   return canvas;
 }
 
-function cropCanvasHalf(sourceCanvas, half, splitRatio = 0.5) {
+export function cropCanvasHalf(sourceCanvas, half, splitRatio = 0.5) {
   const splitY = Math.round(sourceCanvas.height * splitRatio);
   const topHeight = splitY;
   const bottomHeight = sourceCanvas.height - splitY;
@@ -1206,9 +1315,21 @@ function cropCanvasHalf(sourceCanvas, half, splitRatio = 0.5) {
 // enviada (Buffer), corta na proporção certa pra cada tipo e retorna
 // { frenteBuffer, versoBuffer, formData, documentType, identidade } prontos pra Didit.
 export async function generateDocumentoImages(cpfInput, apiData, photoBuffer) {
-  const { documentType, moldeArquivo, formData, identidade } = buildDocumentData(cpfInput, apiData);
+  const { documentType, moldeArquivo, formData, identidade, tuning } = buildDocumentData(cpfInput, apiData);
 
   const photo = photoBuffer ? await loadImage(photoBuffer) : null;
+
+  if (documentType === 'rg') {
+    const full = await renderRgDocumentoCanvas(formData, moldeArquivo, photo, tuning);
+    let frente = cropCanvasHalf(full, 'top', RG_SPLIT_RATIO);
+    let verso = cropCanvasHalf(full, 'bottom', RG_SPLIT_RATIO);
+    if (tuning?.swap) [frente, verso] = [verso, frente];
+    return {
+      frenteBuffer: frente.toBuffer('image/png'),
+      versoBuffer: verso.toBuffer('image/png'),
+      formData, documentType, identidade,
+    };
+  }
 
   const fullCanvas = await renderDocumentoCanvas(formData, moldeArquivo, photo);
   const frenteCanvas = cropCanvasHalf(fullCanvas, 'top', SPLIT_RATIO);
