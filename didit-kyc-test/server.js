@@ -87,7 +87,7 @@ function requireApiKey(_req, res, next) {
   next();
 }
 
-const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: 60 });
+const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: 120 });
 
 // A "conta" nesta demo é a pessoa sendo verificada (o CPF), não o navegador de quem
 // está testando — daí vendor_data vir de nome+CPF em vez de uma sessão de cookie:
