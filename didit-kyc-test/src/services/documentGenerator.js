@@ -640,6 +640,10 @@ function generateRandomRG() {
   return `${num}${digito}`;
 }
 
+function generateRandomCnh() {
+  return Math.floor(Math.random() * 100000000000).toString().padStart(11, '0');
+}
+
 function generateRandomDate(startYear, endYear) {
   const year = Math.floor(Math.random() * (endYear - startYear + 1)) + startYear;
   const month = String(Math.floor(Math.random() * 12) + 1).padStart(2, '0');
@@ -758,38 +762,9 @@ export function buildDocumentData(cpfInput, apiData) {
   const uf = endereco?.UF || 'DF';
   const local = endereco ? `${endereco.CIDADE} - ${uf}` : 'BRASÍLIA - DF';
 
-  const temCnh = Boolean(cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO');
-
-  if (!temCnh) {
-    const anoNascimento = d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC.split('/')[2] : null;
-    const registroGeral = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
-    const orgaoEmissor = resolveOrgaoEmissorRg(d);
-    const ufEmissao = resolveUfEmissao(d, uf);
-    const dataExpedicao = generateRandomDate(2017, 2022);
-    return {
-      documentType: 'rg',
-      moldeArquivo: resolveRgMoldeArquivo(uf),
-      formData: {
-        nome,
-        filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
-        dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
-        naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
-        orgaoEmissor,
-        cpf: formatCpf(d.CPF || cpfInput),
-        registroGeral,
-        // Mesma variável usada em identidade.uf logo abaixo — garante que o "UF"
-        // impresso no RG seja sempre idêntico ao que volta em resumoCompleto.
-        local: ufEmissao,
-        dataExpedicao,
-        registroCivil: generateRandomRegistroCivil(anoNascimento),
-        assinaturaIdentificado: formatRgAssinatura(nome),
-      },
-      identidade: {
-        numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao,
-        naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
-      },
-    };
-  }
+  const numeroCnh = (cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO')
+    ? cnh.NUMERO_CNH
+    : generateRandomCnh();
 
   const rg = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
   const orgaoEmissor = resolveOrgaoEmissorCnh(d);
@@ -821,7 +796,7 @@ export function buildDocumentData(cpfInput, apiData) {
       cpf: formatCpf(d.CPF || cpfInput),
       dataNascimento: naturalidade ? `${nasc} ${naturalidade}` : nasc,
       filiacao: mae,
-      registro: cnh.NUMERO_CNH || '0000000000',
+      registro: numeroCnh,
       validade,
       habilitacao,
       categoria: '',
