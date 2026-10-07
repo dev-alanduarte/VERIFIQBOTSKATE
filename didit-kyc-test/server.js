@@ -15,7 +15,7 @@ import { lookupCpfNomadPay } from './src/services/nomadpay.js';
 import { checkCpfLegitimuz } from './src/services/legitimuz.js';
 import { evaluateCpfCompliance } from './src/services/compliance.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
-import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
+import { requireBearerToken } from './src/middleware/auth.js';
 import {
   gerarRosto, cadastroParaRosto, RostoValidationError, PASTA_ROSTOS,
 } from './src/services/rostoGenerator.js';
@@ -86,12 +86,6 @@ function requireApiKey(_req, res, next) {
   if (!apiKey) return res.status(500).json({ error: 'DIDIT_API_KEY não configurada.' });
   next();
 }
-
-// Mais apertado que o de CPF: cada sessão criada é uma cobrança de verdade da
-// Didit (Email + Device & IP Analysis), não dá pra deixar abusar.
-const sessaoRateLimit = rateLimit({ windowMs: 60_000, max: 5 });
-// Cada geração de 3x4 é uma chamada paga à OpenAI.
-const gerarRostoRateLimit = rateLimit({ windowMs: 60_000, max: 5 });
 
 // A "conta" nesta demo é a pessoa sendo verificada (o CPF), não o navegador de quem
 // está testando — daí vendor_data vir de nome+CPF em vez de uma sessão de cookie:
@@ -700,9 +694,9 @@ app.get('/api/consulta', requireBearerToken, async (req, res, next) => {
 });
 
 // Gera uma foto 3x4 sintética (OpenAI gpt-image-2) a partir de nascimento + sexo.
-// Cada chamada custa crédito — Bearer + rate limit obrigatórios. Validação (data/sexo)
+// Cada chamada custa crédito — Bearer obrigatório. Validação (data/sexo)
 // acontece ANTES da OpenAI. Ver src/services/rostoGenerator.js.
-app.post('/api/gerar-rosto', requireBearerToken, gerarRostoRateLimit, async (req, res) => {
+app.post('/api/gerar-rosto', requireBearerToken, async (req, res) => {
   try {
     const { nascimento, sexo } = req.body ?? {};
     const { arquivo, caracteristicas } = await gerarRosto({ nascimento, sexo });
@@ -773,7 +767,7 @@ app.post('/api/ip', requireBearerToken, requireApiKey, async (req, res, next) =>
 // TODO mundo que consumir a API (não só a página de demo) segue exatamente o
 // mesmo ciclo CPF → Email (tela hospedada, "Secured by Didit") → Foto → Enviar,
 // com o nome sempre etiquetado certo no dashboard da Didit desde essa etapa.
-app.post('/api/sessao', requireBearerToken, requireApiKey, sessaoRateLimit, async (req, res, next) => {
+app.post('/api/sessao', requireBearerToken, requireApiKey, async (req, res, next) => {
   try {
     if (!onboardingWorkflowId) {
       return res.status(500).json({ error: 'DIDIT_IP_WORKFLOW_ID não configurada.' });

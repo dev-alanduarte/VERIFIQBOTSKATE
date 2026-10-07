@@ -28,35 +28,3 @@ export async function requireBearerToken(req, res, next) {
     next(error);
   }
 }
-
-// Limitador simples em memória (por cliente autenticado, com fallback pro IP quando
-// ainda não passou pela autenticação) pras consultas de CPF — são endpoints
-// sensíveis (dados pessoais) e cada chamada é paga aos fornecedores.
-export function rateLimit({ windowMs = 60_000, max = 20 } = {}) {
-  const hits = new Map();
-
-  setInterval(() => {
-    const cutoff = Date.now() - windowMs;
-    for (const [key, timestamps] of hits) {
-      const kept = timestamps.filter((t) => t > cutoff);
-      if (kept.length) hits.set(key, kept);
-      else hits.delete(key);
-    }
-  }, windowMs).unref();
-
-  return (req, res, next) => {
-    const identity = req.apiClient ? `client:${req.apiClient.id}` : `ip:${req.ip}`;
-    const key = `${identity}:${req.baseUrl}${req.path}`;
-    const now = Date.now();
-    const cutoff = now - windowMs;
-    const timestamps = (hits.get(key) || []).filter((t) => t > cutoff);
-
-    if (timestamps.length >= max) {
-      return res.status(429).json({ error: 'Limite de requisições excedido. Tente novamente em breve.' });
-    }
-
-    timestamps.push(now);
-    hits.set(key, timestamps);
-    next();
-  };
-}

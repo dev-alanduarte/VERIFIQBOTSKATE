@@ -49,14 +49,9 @@ injetado no HTML na hora de servir a página — nunca fica hardcoded no JS est�
 
 ## Limite de requisições
 
-Os três endpoints de consulta de CPF (`/api/cpf`, `/api/legitimuz`, `/api/consulta`)
-têm um limite de 20 requisições por minuto por cliente autenticado (cada chamada é
-paga a um fornecedor externo). `POST /api/gerar-rosto` tem limite de **5 por minuto**
-(cada geração é uma chamada paga à OpenAI). Acima do limite: `429`.
-
-```json
-{ "error": "Limite de requisições excedido. Tente novamente em breve." }
-```
+A API **não aplica rate limit próprio**. Ainda vale autenticação Bearer em todo
+`/api/*`. Fornecedores externos (Didit, OpenAI, NomadPay, Legitimuz) podem ter
+teto do lado deles.
 
 ## Formato de erro
 
@@ -274,8 +269,8 @@ pra montar `front`/`back` manualmente e seguir por `POST /api/document` +
 
 Gera uma fotografia de identificação 3x4 (354 × 472 px, 300 DPI) com a API de
 imagens da OpenAI (`gpt-image-2`, `quality: low`). A chave (`OPENAI_API_KEY` ou
-`API_KEY_OPENAI`) fica só no servidor. Cada chamada custa crédito: Bearer token +
-limite de 5/min. A imagem é marcada como **sintética** na página de demo.
+`API_KEY_OPENAI`) fica só no servidor. Cada chamada custa crédito. A imagem é
+marcada como **sintética** na página de demo.
 
 `Content-Type: application/json`:
 
