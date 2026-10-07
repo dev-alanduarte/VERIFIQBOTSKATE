@@ -5,6 +5,7 @@
 // exige repetir nos outros dois — não tem import cruzado de propósito (o do
 // navegador roda em <canvas> do DOM, este roda em node-canvas, sem DOM).
 import { createCanvas, loadImage, registerFont } from 'canvas';
+import sharp from 'sharp';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -47,6 +48,12 @@ registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/bimbo-trial.ttf'), {
 });
 registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/Segoe UI Bold.ttf'), {
   family: 'Segoe UI RG', weight: '700',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-regular.ttf'), {
+  family: 'Tahoma RG', weight: '400',
+});
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-bold.ttf'), {
+  family: 'Tahoma RG', weight: '700',
 });
 
 // ===================== CNH =====================
@@ -752,12 +759,18 @@ function resolveUfEmissao(d, fallbackUf) {
   return d.UF_EMISSAO && d.UF_EMISSAO !== 'SEM RESULTADO' ? d.UF_EMISSAO : fallbackUf;
 }
 
-// Estilo do RG em produção: texto vetorial nítido (crispText — desenhado depois
-// da ampliação, senão a Didit não lê o nome) com a tinta e a erosão originais;
-// preto sólido ficou pesado demais perto da impressão de um RG real. O blur de
-// 0.18px em espaço de usuário (~0.7px em 4x) só casa a textura do texto com a
-// do molde ampliado — não há ampliação depois, então não fantasma.
-const RG_REAL = { textColor: '#2a2f22', erodePx: 0.3, blur: 'blur(0.18px)', crispText: true, renderScale: 4 };
+// Estilo do RG em produção: texto vetorial nítido (crispText) com a tinta e a
+// erosão originais e um blur leve. É a janela que a Didit aceita — testado:
+// texto desenhado no rascunho de 487px (mesma textura do molde) ou blur ≥ 0.5
+// ela não lê o nome; molde afiado (sharpen 2.0) ela perde a classificação RJ.
+// O molde de 487px é o limite: com molde em alta (como os da CNH, 1400px)
+// texto e fundo casariam naturalmente.
+// Dados variáveis em Tahoma regular (não bold): RG real é impresso a laser em
+// peso normal — Segoe UI Bold ficava pesada demais perto dos rótulos do molde.
+const RG_REAL = {
+  textColor: '#2a2f22', blur: 'blur(0.18px)', crispText: true, renderScale: 4,
+  fontFamily: '"Tahoma RG"', fontWeight: 400, erodePx: 0, fontSizeDelta: 1,
+};
 // Molde que a Didit classifica (RIO_DE_JANEIRO_ID_CARD_GENERIC). MG e SP
 // reprovaram em COULD_NOT_DETECT_DOCUMENT_TYPE mesmo com qualidade 100; os
 // outros 23 não foram testados — DOCUMENTO_RG_VARIANTE=<UF>-real testa um deles
@@ -1200,9 +1213,10 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
     const isSignature = field === 'assinaturaIdentificado';
     const isWrapping = field === 'filiacao' || field === 'nome';
 
-    const fontSize = RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
-    const fontWeight = isSignature ? 400 : 700;
-    const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : FONT_STACKS.rgTexto;
+    const fontSize = (RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11))
+      + (isSignature ? 0 : (tuning.fontSizeDelta ?? 0));
+    const fontWeight = isSignature ? 400 : (tuning.fontWeight ?? 700);
+    const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : (tuning.fontFamily ?? FONT_STACKS.rgTexto);
 
     // globalCompositeOperation "multiply" e ctx.filter blur "normal" (0.4px)
     // foram testados e descartados: no node-canvas (Cairo), qualquer um dos
@@ -1261,15 +1275,35 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
   // coordenadas, mas renderização vetorial nítida (pro OCR da Didit).
   const canvas = createCanvas(RG_CANVAS_W * renderScale, RG_CANVAS_H * renderScale);
   const finalCtx = canvas.getContext('2d');
-  if (!tuning.crispText) drawText(draftCtx);
-  finalCtx.drawImage(draft, 0, 0, canvas.width, canvas.height);
-  if (tuning.crispText) {
-    finalCtx.save();
-    finalCtx.scale(renderScale, renderScale);
-    drawText(finalCtx);
-    finalCtx.restore();
+  if (!tuning.crispText) {
+    drawText(draftCtx);
+    finalCtx.drawImage(draft, 0, 0, canvas.width, canvas.height);
+    return canvas;
   }
 
+  // moldeSharpen: em vez de borrar o texto pra casar com o molde de 487px,
+  // amplia o molde com Lanczos + unsharp pra ele se aproximar do texto —
+  // o documento inteiro vira "um scan nítido só" e a Didit lê melhor.
+  if (tuning.moldeSharpen) {
+    const moldeNitido = await sharp(getRgMoldePath(moldeArquivo))
+      .resize(canvas.width, canvas.height, { kernel: 'lanczos3', fit: 'fill' })
+      .sharpen({ sigma: tuning.moldeSharpen })
+      .png()
+      .toBuffer();
+    finalCtx.drawImage(await loadImage(moldeNitido), 0, 0);
+    finalCtx.save();
+    finalCtx.scale(renderScale, renderScale);
+    if (photo) drawPhoto(finalCtx, photo, RG_PHOTO_BOX, RG_IMAGE_POSITION);
+    drawText(finalCtx);
+    finalCtx.restore();
+    return canvas;
+  }
+
+  finalCtx.drawImage(draft, 0, 0, canvas.width, canvas.height);
+  finalCtx.save();
+  finalCtx.scale(renderScale, renderScale);
+  drawText(finalCtx);
+  finalCtx.restore();
   return canvas;
 }
 
