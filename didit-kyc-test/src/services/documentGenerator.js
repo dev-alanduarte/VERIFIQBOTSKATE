@@ -769,7 +769,7 @@ function resolveUfEmissao(d, fallbackUf) {
 // peso normal — Segoe UI Bold ficava pesada demais perto dos rótulos do molde.
 const RG_REAL = {
   textColor: '#2a2f22', blur: 'blur(0.18px)', crispText: true, renderScale: 4,
-  fontFamily: '"Tahoma RG"', fontWeight: 400, erodePx: 0, fontSizeDelta: 1,
+  fontFamily: '"Tahoma RG"', fontWeight: 400, erodePx: 0, fontSizeDelta: 1, boldenPx: 0.3,
 };
 // Molde que a Didit classifica (RIO_DE_JANEIRO_ID_CARD_GENERIC). MG e SP
 // reprovaram em COULD_NOT_DETECT_DOCUMENT_TYPE mesmo com qualidade 100; os
@@ -1190,6 +1190,7 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
   const textColor = tuning.textColor ?? RG_TEXT_COLOR;
   const textBlur = tuning.blur ?? RG_TEXT_BLUR;
   const erodePx = tuning.erodePx ?? RG_TEXT_ERODE_PX;
+  const boldenPx = tuning.boldenPx ?? 0;
   const renderScale = tuning.renderScale ?? RG_RENDER_SCALE;
   // Layout calibrado pro molde REALMENTE usado (moldeArquivo já veio resolvido
   // por resolveRgMoldeArquivo — pode ser um UF sorteado, não o real da pessoa),
@@ -1235,6 +1236,16 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
     const erode = (drawFn) => {
       if (!isSignature) ctx.filter = textBlur;
       drawFn();
+      // boldenPx: contorno na própria cor engrossa o traço de forma gradual —
+      // peso "médio" entre o regular (fino) e o bold (pesado) da Tahoma.
+      if (!isSignature && boldenPx > 0) {
+        ctx.save();
+        ctx.strokeStyle = textColor;
+        ctx.lineWidth = boldenPx;
+        ctx.lineJoin = 'round';
+        drawFn(true);
+        ctx.restore();
+      }
       ctx.filter = 'none';
       if (!isSignature && erodePx > 0) {
         ctx.save();
