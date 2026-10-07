@@ -1,6 +1,33 @@
 import { findActiveApiToken, touchApiTokenLastUsed } from '../db.js';
 import { hashToken } from '../services/tokens.js';
 
+export function rateLimit({ windowMs = 60_000, max = 20 } = {}) {
+  const hits = new Map();
+  const cleanup = setInterval(() => {
+    const cutoff = Date.now() - windowMs;
+    for (const [key, timestamps] of hits) {
+      const fresh = timestamps.filter((t) => t > cutoff);
+      if (fresh.length === 0) hits.delete(key);
+      else hits.set(key, fresh);
+    }
+  }, windowMs);
+  if (cleanup.unref) cleanup.unref();
+
+  return (req, res, next) => {
+    const identity = req.apiClient ? `client:${req.apiClient.id}` : `ip:${req.ip}`;
+    const key = `${identity}:${req.baseUrl}${req.path}`;
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const timestamps = (hits.get(key) || []).filter((t) => t > cutoff);
+    if (timestamps.length >= max) {
+      return res.status(429).json({ error: 'Limite de requisições excedido. Tente novamente em breve.' });
+    }
+    timestamps.push(now);
+    hits.set(key, timestamps);
+    next();
+  };
+}
+
 // Autenticação por Bearer token, um por cliente/consumidor da API (não é a chave
 // da Didit/Legitimuz). Cada cliente recebe seu próprio token — gerado via
 // `npm run token:create -- "Nome do cliente"` — e pode ser revogado individualmente
