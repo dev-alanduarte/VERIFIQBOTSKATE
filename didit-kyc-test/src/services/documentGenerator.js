@@ -153,6 +153,9 @@ async function loadCnhLayout(uf) {
 const RG_CANVAS_W = 487;
 const RG_CANVAS_H = 672;
 const RG_SPLIT_RATIO = 0.494;
+// 3x leva o RG a ~1461px de largura, mesma faixa da CNH (1400px) — a Didit
+// dava resolution_score ~66 pro RG em 2x (974px) e não classificava o documento.
+const RG_RENDER_SCALE = 3;
 
 const RG_MOLDES_LIST = [
   'AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT',
@@ -1203,7 +1206,7 @@ async function renderRgDocumentoCanvas(formData, moldeArquivo, photo) {
 
   // Amplia o rascunho inteiro (fundo + foto + texto) de uma vez só, igual o
   // molde sozinho era ampliado antes — mesma reamostragem pra tudo.
-  const canvas = createCanvas(RG_CANVAS_W * RENDER_SCALE, RG_CANVAS_H * RENDER_SCALE);
+  const canvas = createCanvas(RG_CANVAS_W * RG_RENDER_SCALE, RG_CANVAS_H * RG_RENDER_SCALE);
   canvas.getContext('2d').drawImage(draft, 0, 0, canvas.width, canvas.height);
 
   return canvas;
