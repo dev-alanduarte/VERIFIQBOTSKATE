@@ -15,7 +15,7 @@ import { lookupCpfNomadPay } from './src/services/nomadpay.js';
 import { checkCpfLegitimuz } from './src/services/legitimuz.js';
 import { evaluateCpfCompliance } from './src/services/compliance.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
-import { requireBearerToken } from './src/middleware/auth.js';
+import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
 import {
   gerarRosto, cadastroParaRosto, RostoValidationError, PASTA_ROSTOS,
 } from './src/services/rostoGenerator.js';
