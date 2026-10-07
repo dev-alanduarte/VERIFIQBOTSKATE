@@ -87,7 +87,6 @@ function requireApiKey(_req, res, next) {
   next();
 }
 
-const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: 20 });
 // Mais apertado que o de CPF: cada sessão criada é uma cobrança de verdade da
 // Didit (Email + Device & IP Analysis), não dá pra deixar abusar.
 const sessaoRateLimit = rateLimit({ windowMs: 60_000, max: 5 });
@@ -620,7 +619,7 @@ async function performSelfieVerification({
 // documento gerado automaticamente. Mantém o formato de resposta cru da NomadPay em
 // caso de sucesso — é o que `public/cnh-generator.js` espera — só troca a mensagem de
 // erro por uma estável nossa quando o CPF não é encontrado na base do fornecedor.
-app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, next) => {
+app.get('/api/cpf', requireBearerToken, async (req, res, next) => {
   try {
     const cpfDigits = parseCpfParam(req, res);
     if (!cpfDigits) return;
@@ -653,7 +652,7 @@ app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, nex
 
 // Checagem KYC/AML por CPF na Legitimuz: dados cadastrais, PEP, sanções, mandados de
 // prisão, renda presumida, processos e vínculo com apostas.
-app.get('/api/legitimuz', requireBearerToken, cpfLookupRateLimit, async (req, res, next) => {
+app.get('/api/legitimuz', requireBearerToken, async (req, res, next) => {
   try {
     const cpfDigits = parseCpfParam(req, res);
     if (!cpfDigits) return;
@@ -670,7 +669,7 @@ app.get('/api/legitimuz', requireBearerToken, cpfLookupRateLimit, async (req, re
 
 // Consulta combinada: roda NomadPay e Legitimuz em paralelo e devolve os dois
 // resultados completos — visão única do CPF pros dois fornecedores.
-app.get('/api/consulta', requireBearerToken, cpfLookupRateLimit, async (req, res, next) => {
+app.get('/api/consulta', requireBearerToken, async (req, res, next) => {
   try {
     const cpfDigits = parseCpfParam(req, res);
     if (!cpfDigits) return;
