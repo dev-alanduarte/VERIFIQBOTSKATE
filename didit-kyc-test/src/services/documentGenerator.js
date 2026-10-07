@@ -1081,7 +1081,7 @@ async function renderDocumentoCanvas(formData, moldeArquivo, photo) {
 // cinza-oliva envelhecido (~rgb(70,78,56)), não preto sólido. Opaco (alpha 1)
 // de propósito — ver RG_TEXT_ERODE_PX logo abaixo pra como o peso visual é
 // ajustado sem "desbotar" a tinta.
-const RG_TEXT_COLOR = '#2a2f22';
+const RG_TEXT_COLOR = '#111111';
 
 // O node-canvas (Cairo) rasteriza a MESMA fonte/peso/tamanho com bem mais
 // cobertura de tinta que o Canvas de navegador que gerou a referência
@@ -1097,12 +1097,12 @@ const RG_TEXT_COLOR = '#2a2f22';
 // opaco. Valor calibrado medindo densidade de pixels escuros do "BRUNO
 // MANOEL DE LIMA TEIXEIRA" gerado aqui contra o mesmo texto na referência
 // (GERADORCNH/frente.jpg) até baterem.
-const RG_TEXT_ERODE_PX = 0.2;
+const RG_TEXT_ERODE_PX = 0;
 
 // Blur bem sutil (bem menor que o inicialmente tentado, 0.4px, que causava
 // "fantasma" no Cairo) — só pra tirar a serrilha/aspereza da erosão, sem
 // reintroduzir o traço duplicado.
-const RG_TEXT_BLUR = 'blur(0.15px)';
+const RG_TEXT_BLUR = 'none';
 
 // Cor da assinatura (mesma de GERADORCNH/src/cnhgenerator.jsx) — preto
 // levemente translúcido em vez de #000 sólido, pra combinar com o blend
