@@ -80,20 +80,22 @@ ciclo, nessa ordem — cada etapa é um pré-requisito da próxima:
                                     Didit") — verificação de email + análise de
                                     dispositivo/IP, tudo nessa mesma sessão
 4. GET  /api/sessao/:sessionId  → confere se aprovou
-5. POST /api/gerar-rosto {nascimento, sexo}  → foto 3x4 sintética (OpenAI),
-   só depois do email aprovado, com NASC/SEXO da consulta
-6. POST /api/verificacao {cpf, email}   → gera o documento (com a foto 3x4) e
-   roda o resto (ou, com mais controle fino: POST /api/document + POST /api/selfie)
+5. POST /api/verificacao {cpf, email}   → gera a foto 3x4 sintética (OpenAI), o
+   documento (CNH/RG) com ela, e roda o resto (Didit) — tudo numa chamada só
 ```
 
 O passo 1 é obrigatório antes do passo 2 (senão `/api/sessao` bloqueia com
 `428`) — é dali que sai o nome usado no `vendor_data`/`metadata` da sessão, pra
 não aparecer "N/A"/Desconhecido no dashboard da Didit. O passo 2 é obrigatório
-antes do passo 6 (senão `/api/verificacao` e `/api/ip` bloqueiam com `403
-EMAIL_NAO_VERIFICADO`). Na página de demo o passo 5 roda automaticamente depois
-do email aprovado, usando `data.pessoa.dados.NASC` e `data.pessoa.dados.SEXO`.
-`POST /api/verificacao` gera a 3x4 sozinho depois do gate de email — não aceita
-mais `foto` enviada pelo cliente.
+antes do passo 5 (senão `/api/verificacao` e `/api/ip` bloqueiam com `403
+EMAIL_NAO_VERIFICADO`).
+
+`POST /api/gerar-rosto` **não faz parte desse ciclo** — é um endpoint à parte,
+pra quem quer só a foto sintética isolada (ex.: a página de demo usa ele pra
+mostrar uma prévia do rosto antes de gerar o documento) ou pra montar o
+`front`/`back` manualmente e usar `POST /api/document` + `POST /api/selfie` em
+vez de `/api/verificacao`. O `/api/verificacao` chama a geração de foto por
+conta própria, sem precisar de nenhuma chamada separada antes.
 
 ---
 
@@ -112,7 +114,7 @@ acontecido antes** — ver [Visão geral do ciclo](#visão-geral-do-ciclo).
 | Campo | Obrigatório | Descrição |
 |---|---|---|
 | `cpf` | Sim | 11 dígitos (com ou sem máscara). Precisa ser o mesmo já consultado no passo 1. |
-| `email` | Sim | O mesmo email aprovado no passo 5 (`GET /api/sessao/:sessionId`), há no máximo `EMAIL_VERIFICATION_MAX_AGE_MINUTES` (padrão 30 min). |
+| `email` | Sim | O mesmo email aprovado no passo 4 (`GET /api/sessao/:sessionId`), há no máximo `EMAIL_VERIFICATION_MAX_AGE_MINUTES` (padrão 30 min). |
 
 Não existe mais campo de foto — a 3x4 sintética (OpenAI) é **sempre** gerada pelo
 servidor a partir de `NASC`/`SEXO` da consulta, usada no documento e na selfie.
@@ -262,7 +264,13 @@ cadastral real da Legitimuz na mensagem, ex.: `"...regular na Receita Federal
 
 ---
 
-## `POST /api/gerar-rosto` — foto 3x4 sintética
+## `POST /api/gerar-rosto` — foto 3x4 sintética (opcional, fora do ciclo)
+
+**Não é um passo do ciclo pra quem usa `/api/verificacao`** — ele já gera essa
+foto por conta própria. Esse endpoint existe à parte pra quem quer só a imagem
+isolada (ex.: pré-visualizar antes de continuar, como a página de demo faz) ou
+pra montar `front`/`back` manualmente e seguir por `POST /api/document` +
+`POST /api/selfie`.
 
 Gera uma fotografia de identificação 3x4 (354 × 472 px, 300 DPI) com a API de
 imagens da OpenAI (`gpt-image-2`, `quality: low`). A chave (`OPENAI_API_KEY` ou
