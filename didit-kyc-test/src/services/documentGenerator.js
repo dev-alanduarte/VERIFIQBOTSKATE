@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { blocoEmissorCnh, drawEmissorRubrica } from '../cnhEmissor.js';
+import { renderCin, buildTd1Mrz, splitNome } from './cin.js';
 
 const PUBLIC_DIR = path.join(process.cwd(), 'public');
 
@@ -763,33 +764,46 @@ export function buildDocumentData(cpfInput, apiData) {
 
   const temCnh = Boolean(cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO');
 
+  // Sem CNH vira CIN (Carteira de Identidade Nacional): o número do documento é
+  // o próprio CPF e a validade segue o Decreto 10.977/2022 (10 anos).
   if (!temCnh) {
-    const anoNascimento = d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC.split('/')[2] : null;
-    const registroGeral = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
+    const cpfDigits = String(d.CPF || cpfInput).replace(/\D/g, '');
+    const nasc = firstValue(d, ['NASC'], '01/01/1990');
+    const sexoRaw = String(d.SEXO || '').toUpperCase();
+    const sexo = sexoRaw.startsWith('F') ? 'F' : sexoRaw.startsWith('M') ? 'M' : '';
     const orgaoEmissor = resolveOrgaoEmissorRg(d);
     const ufEmissao = resolveUfEmissao(d, uf);
-    const dataExpedicao = generateRandomDate(2017, 2022);
+    const dataExpedicao = generateRandomDate(2023, 2025);
+    const validade = addYearsMinusOneDay(dataExpedicao, 10);
+    const mae = firstValue(d, ['NOME_MAE', 'NOME_DA_MAE', 'MAE'], 'NOME DA MÃE NÃO ENCONTRADO');
+    const pai = firstValue(d, ['NOME_PAI'], '');
+    const { prenome, sobrenome } = splitNome(nome);
+    const cidade = endereco ? String(endereco.CIDADE).toUpperCase() : 'BRASÍLIA';
     return {
       documentType: 'rg',
-      moldeArquivo: resolveRgMoldeArquivo(uf),
+      moldeArquivo: null,
       formData: {
         nome,
-        filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
-        dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
-        naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
-        orgaoEmissor,
-        cpf: formatCpf(d.CPF || cpfInput),
-        registroGeral,
-        // Mesma variável usada em identidade.uf logo abaixo — garante que o "UF"
-        // impresso no RG seja sempre idêntico ao que volta em resumoCompleto.
-        local: ufEmissao,
+        dataNascimento: nasc,
+        sexo: sexo || '-',
+        nacionalidade: 'BRASILEIRA',
+        naturalidade: formatNaturalidade(d, endereco, uf),
+        filiacao: [mae, pai].filter(Boolean),
+        cpf: formatCpf(cpfDigits),
+        validade,
         dataExpedicao,
-        registroCivil: generateRandomRegistroCivil(anoNascimento),
-        assinaturaIdentificado: formatRgAssinatura(nome),
+        orgaoEmissor: `${orgaoEmissor}/${ufEmissao}`,
+        localEmissao: `${cidade}/${uf}`,
+        assinatura: formatRgAssinatura(nome),
+        mrz: buildTd1Mrz({
+          docNumber: cpfDigits, birth: nasc, expiry: validade, sex: sexo,
+          surname: sobrenome, givenNames: prenome,
+        }),
+        qrPayload: `CIN|${cpfDigits}|${dataExpedicao}|${Math.random().toString(16).slice(2, 10).toUpperCase()}`,
       },
       identidade: {
-        numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao,
-        naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
+        numero: cpfDigits, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao,
+        naturalidade: cidade,
       },
     };
   }
@@ -1233,14 +1247,18 @@ export async function generateDocumentoImages(cpfInput, apiData, photoBuffer) {
 
   const photo = photoBuffer ? await loadImage(photoBuffer) : null;
 
-  const isRg = documentType === 'rg';
-  const fullCanvas = isRg
-    ? await renderRgDocumentoCanvas(formData, moldeArquivo, photo)
-    : await renderDocumentoCanvas(formData, moldeArquivo, photo);
-  const splitRatio = isRg ? RG_SPLIT_RATIO : SPLIT_RATIO;
+  if (documentType === 'rg') {
+    const { frente, verso } = await renderCin(formData, photo);
+    return {
+      frenteBuffer: frente.toBuffer('image/png'),
+      versoBuffer: verso.toBuffer('image/png'),
+      formData, documentType, identidade,
+    };
+  }
 
-  const frenteCanvas = cropCanvasHalf(fullCanvas, 'top', splitRatio);
-  const versoCanvas = cropCanvasHalf(fullCanvas, 'bottom', splitRatio);
+  const fullCanvas = await renderDocumentoCanvas(formData, moldeArquivo, photo);
+  const frenteCanvas = cropCanvasHalf(fullCanvas, 'top', SPLIT_RATIO);
+  const versoCanvas = cropCanvasHalf(fullCanvas, 'bottom', SPLIT_RATIO);
 
   const frenteBuffer = frenteCanvas.toBuffer('image/png');
   const versoBuffer = versoCanvas.toBuffer('image/png');
