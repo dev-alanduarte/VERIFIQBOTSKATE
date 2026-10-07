@@ -48,9 +48,6 @@ registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/bimbo-trial.ttf'), {
 registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/Segoe UI Bold.ttf'), {
   family: 'Segoe UI RG', weight: '700',
 });
-registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-bold.ttf'), {
-  family: 'Tahoma RG', weight: '700',
-});
 
 // ===================== CNH =====================
 const CANVAS_W = 700;
@@ -646,10 +643,6 @@ function generateRandomRG() {
   return `${num}${digito}`;
 }
 
-function generateRandomCnh() {
-  return Math.floor(Math.random() * 100000000000).toString().padStart(11, '0');
-}
-
 function formatRgRj(valor) {
   const digits = String(valor).replace(/\D/g, '').slice(0, 9).padEnd(9, String(Math.floor(Math.random() * 10)));
   return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}-${digits.slice(8)}`;
@@ -759,41 +752,23 @@ function resolveUfEmissao(d, fallbackUf) {
   return d.UF_EMISSAO && d.UF_EMISSAO !== 'SEM RESULTADO' ? d.UF_EMISSAO : fallbackUf;
 }
 
-// Variantes do RG estadual pra experimentação em dev: DOCUMENTO_RG_VARIANTE=<nome>
-// faz /api/verificacao gerar RG com esse ajuste em vez de CNH. Sem a variável,
-// produção segue "sempre CNH". `molde` força a UF; `swap` troca frente/verso.
-const RG_PRETO = { textColor: '#111111', erodePx: 0, blur: 'none' };
-// Estilo "real": texto vetorial nítido (crispText) mas com a tinta e a erosão
-// originais do RG — o preto sólido ficou pesado demais, nada a ver com a
-// impressão de um RG de verdade.
-// blur de 0.18px em espaço de usuário = ~0.7px em 4x: só casa a textura do
-// texto com a do molde ampliado (não há ampliação depois, então não fantasma).
+// Estilo do RG em produção: texto vetorial nítido (crispText — desenhado depois
+// da ampliação, senão a Didit não lê o nome) com a tinta e a erosão originais;
+// preto sólido ficou pesado demais perto da impressão de um RG real. O blur de
+// 0.18px em espaço de usuário (~0.7px em 4x) só casa a textura do texto com a
+// do molde ampliado — não há ampliação depois, então não fantasma.
 const RG_REAL = { textColor: '#2a2f22', erodePx: 0.3, blur: 'blur(0.18px)', crispText: true, renderScale: 4 };
+// Molde que a Didit classifica (RIO_DE_JANEIRO_ID_CARD_GENERIC). MG e SP
+// reprovaram em COULD_NOT_DETECT_DOCUMENT_TYPE mesmo com qualidade 100; os
+// outros 23 não foram testados — DOCUMENTO_RG_VARIANTE=<UF>-real testa um deles
+// em /api/verificacao sem mexer na regra de produção.
+const RG_MOLDE_PRODUCAO = 'RJ';
 const RG_VARIANTES_POR_UF = Object.fromEntries(
   ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA', 'PB', 'PE', 'PI',
     'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO']
     .map((uf) => [`${uf}-real`, { molde: uf, ...RG_REAL }]),
 );
-export const RG_VARIANTES = {
-  ...RG_VARIANTES_POR_UF,
-  'RJ-real-tahoma': { molde: 'RJ', ...RG_REAL, fontFamily: '"Tahoma RG"' },
-  'base-2x': { renderScale: 2 },
-  'base-3x': { renderScale: 3 },
-  'preto-3x': { ...RG_PRETO, renderScale: 3 },
-  'molde-SP': { molde: 'SP', renderScale: 3 },
-  'molde-RJ': { molde: 'RJ', renderScale: 3 },
-  'molde-SP-preto': { molde: 'SP', ...RG_PRETO, renderScale: 3 },
-  'trocar-faces': { renderScale: 3, swap: true },
-  // crispText desenha os valores depois da ampliação (vetorial, sem borrão do
-  // rascunho de 487px) — a Didit classificou o molde RJ mas não leu o nome.
-  'RJ-nitido': { molde: 'RJ', ...RG_PRETO, renderScale: 3, crispText: true },
-  'RJ-nitido-4x': { molde: 'RJ', ...RG_PRETO, renderScale: 4, crispText: true },
-  'MG-nitido-4x': { molde: 'MG', ...RG_PRETO, renderScale: 4, crispText: true },
-  'SP-nitido-4x': { molde: 'SP', ...RG_PRETO, renderScale: 4, crispText: true },
-  'RJ-nitido-4x-rg13': {
-    molde: 'RJ', ...RG_PRETO, renderScale: 4, crispText: true, fieldFontSizes: { registroGeral: 13, cpf: 12 },
-  },
-};
+export const RG_VARIANTES = RG_VARIANTES_POR_UF;
 
 function rgVarianteAtiva() {
   const nome = process.env.DOCUMENTO_RG_VARIANTE;
@@ -861,11 +836,11 @@ export function buildDocumentData(cpfInput, apiData) {
     return { ...buildRgDocumentData(cpfInput, apiData, { molde: variante.tuning.molde }), tuning: variante.tuning };
   }
 
-  // Sempre CNH — é o único modelo que a Didit classifica de forma confiável
-  // (RG estadual e CIN sem OCR-B falharam no OCR). Sem número real, gera um.
-  const numeroCnh = cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO'
-    ? cnh.NUMERO_CNH
-    : generateRandomCnh();
+  // Com CNH real vira CNH; sem, vira RG no molde que a Didit aceita.
+  const temCnh = Boolean(cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO');
+  if (!temCnh) {
+    return { ...buildRgDocumentData(cpfInput, apiData, { molde: RG_MOLDE_PRODUCAO }), tuning: RG_REAL };
+  }
 
   const rg = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
   const orgaoEmissor = resolveOrgaoEmissorCnh(d);
@@ -897,7 +872,7 @@ export function buildDocumentData(cpfInput, apiData) {
       cpf: formatCpf(d.CPF || cpfInput),
       dataNascimento: naturalidade ? `${nasc} ${naturalidade}` : nasc,
       filiacao: mae,
-      registro: numeroCnh,
+      registro: cnh.NUMERO_CNH,
       validade,
       habilitacao,
       categoria: '',
@@ -1225,9 +1200,9 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
     const isSignature = field === 'assinaturaIdentificado';
     const isWrapping = field === 'filiacao' || field === 'nome';
 
-    const fontSize = tuning.fieldFontSizes?.[field] ?? RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
+    const fontSize = RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11);
     const fontWeight = isSignature ? 400 : 700;
-    const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : (tuning.fontFamily ?? FONT_STACKS.rgTexto);
+    const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : FONT_STACKS.rgTexto;
 
     // globalCompositeOperation "multiply" e ctx.filter blur "normal" (0.4px)
     // foram testados e descartados: no node-canvas (Cairo), qualquer um dos
