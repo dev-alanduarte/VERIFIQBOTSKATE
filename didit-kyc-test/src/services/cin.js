@@ -9,7 +9,10 @@ import path from 'node:path';
 const PUBLIC_DIR = path.join(process.cwd(), 'public');
 registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-regular.ttf'), { family: 'Tahoma CIN', weight: '400' });
 registerFont(path.join(PUBLIC_DIR, 'fonts/fontesrg/tahoma-bold.ttf'), { family: 'Tahoma CIN', weight: '700' });
-registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/courier-new-os-bold.ttf'), { family: 'CIN MRZ', weight: '700' });
+// Sem OCR-B disponível, Arial Narrow é a mais próxima em proporção (alta e
+// estreita, sem serifa). Courier New Bold foi testada: a Didit confundia D/O,
+// 1/I, 6/G, M/0, J/O, U/O, E/S e invalidava os dígitos verificadores.
+registerFont(path.join(PUBLIC_DIR, 'fonts/fontescnh/ArialNarrow-Regular.ttf'), { family: 'CIN MRZ', weight: '400' });
 
 // ID-1 (85,6 × 53,98 mm) a ~16,4 px/mm — mesma largura da CNH, que a Didit classifica bem.
 export const CIN_W = 1400;
@@ -224,7 +227,7 @@ function drawMrz(ctx, lines, x0, y0, advance, lineHeight) {
   ctx.fillRect(0, y0 - lineHeight + 8, CIN_W, CIN_H - (y0 - lineHeight + 8));
   ctx.restore();
 
-  ctx.font = '700 60px "CIN MRZ"';
+  ctx.font = '400 58px "CIN MRZ"';
   ctx.fillStyle = INK;
   ctx.textAlign = 'center';
   lines.forEach((line, i) => {
@@ -325,7 +328,7 @@ function drawBack(ctx, f, qrImage) {
 
   ctx.drawImage(qrImage, 1040, 150, 290, 290);
 
-  drawMrz(ctx, f.mrz, 70, 672, 42, 76);
+  drawMrz(ctx, f.mrz, 55, 672, 43, 76);
 }
 
 export async function renderCin(formData, photo) {
