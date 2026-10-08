@@ -151,6 +151,69 @@ documento gerado:
 }
 ```
 
+Além do que aparece acima, `resumoCompleto` traz campos prontos pra abertura
+de conta, montados a partir das duas consultas e do documento gerado:
+
+- `DocumentoTipo`, `DocumentoNumero`, `DocumentoOrgao`, `DocumentoUF`,
+  `DocumentoEmissao` (`DD/MM/YYYY`), `DocumentoNaturalidade` — o documento de
+  identidade **impresso** no que foi gerado. `DocumentoTipo` é sempre `"RG"`:
+  numa CNH esses campos são a linha "doc. identidade / órgão emissor / UF".
+  Use `DocumentoTipo`, e não o `tipo` da resposta (que diz qual documento foi
+  gerado, `CNH` ou `RG`), pra decidir como gravar esses quatro campos.
+- `NaturalidadeCidade`/`NaturalidadeUF` (derivadas do endereço),
+  `DocumentoProcedencia` (sorteado entre `CPF` e `KYC`), `Complemento`,
+  `emailSecundario` (e-mail real da pessoa quando alguma consulta tem; senão
+  gerado a partir do nome).
+- `fichaCadastral` — a ficha inteira, **sempre com todos os campos
+  preenchidos**; o que nenhuma consulta trouxe é gerado aqui, e
+  `fornecedorDeclarou` diz campo a campo o que veio de fornecedor (`true`) e o
+  que foi gerado/derivado (`false`):
+
+```json
+"fichaCadastral": {
+  "cpf": "40061066885",
+  "nomeCompleto": "WALLACE CESAR MARQUES ROSA",
+  "nascimento": "1992-09-11",
+  "nomeMae": "CLEONICE MARQUES DA SILVA",
+  "sexo": "MALE",
+  "estadoCivil": "SOLTEIRO",
+  "nacionalidade": "BR",
+  "naturalidadeCidade": "SAO PAULO",
+  "naturalidadeUF": "SP",
+  "email": "wallacecesarmarques@bol.com",
+  "celular": "11943897727",
+  "documentoTipo": "RG",
+  "documentoNumero": "364452808",
+  "documentoOrgao": "SSP",
+  "documentoUF": "SP",
+  "documentoEmissao": "28/05/2021",
+  "documentoProcedencia": "CPF",
+  "cep": "08071050",
+  "logradouro": "RUA PAPIRO DO EGITO",
+  "numero": "109",
+  "complemento": "S/C",
+  "bairro": "JD NAIR",
+  "cidade": "SAO PAULO",
+  "uf": "SP",
+  "rendaMensal": 1801.49,
+  "fornecedorDeclarou": { "nomeCompleto": true, "estadoCivil": false, "...": "..." }
+}
+```
+
+Regras de cada campo da ficha:
+
+| Campo | De onde vem | Quando não tem |
+|---|---|---|
+| `nomeCompleto`, `nascimento` (`AAAA-MM-DD`), `nomeMae` | NomadPay `dados`, senão Legitimuz `basic_data` | nome da mãe gerado com o sobrenome da pessoa |
+| `sexo` (`MALE`/`FEMALE`) | `dados.SEXO`, senão `basic_data.gender` | sorteado |
+| `estadoCivil` (`SOLTEIRO`/`CASADO`/`DIVORCIADO`/`VIUVO`/`UNIAO_ESTAVEL`) | `dados.ESTCIV`; cônjuge na base ⇒ `CASADO` | sorteado (peso pra solteiro) |
+| `nacionalidade` (2 letras) | `dados.NACIONALID`, CNH, `basic_data.nationality` | `BR` |
+| `email` | igual a `emailSecundario` | gerado do nome |
+| `celular` (11 dígitos, DDD+9) | `telefones` da NomadPay, senão `income_data.phone` | gerado com DDD da UF |
+| `documento*` | igual aos `Documento*` de cima; `documentoProcedencia` = `CPF` se o número é o da base, `KYC` se foi sorteado | — |
+| `cep`, `logradouro` (tipo expandido: `R` ⇒ `RUA`), `numero`, `complemento`, `bairro`, `cidade`, `uf` | `enderecos[0]` da NomadPay, senão `income_data` da Legitimuz | capital da UF |
+| `rendaMensal` (número) | `dados.RENDA`, senão renda presumida, senão `income_data.renda` | sorteada entre 1500 e 4500 |
+
 Cada etapa pode parar o fluxo com seu próprio status — todas incluem `tipo`/`nome`
 quando já foram calculados (a partir da 3ª etapa em diante):
 

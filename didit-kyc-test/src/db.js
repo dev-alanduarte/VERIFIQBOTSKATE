@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { buildFichaCadastral } from './services/fichaCadastral.js';
 
 const { Pool } = pg;
 
@@ -388,6 +389,14 @@ export async function getFullBundle(cpfDigits) {
   // da etapa "document" em performDocumentVerification, ver server.js.
   const identidadeGerada = document?.raw_response?.identidadeGerada;
 
+  const emailReal = pickEmailReal(nomad, legitimuz);
+  const emailSecundario = emailReal || generateRandomEmail(nome);
+  // Ficha completa pra abertura de conta — todo campo preenchido (gerado quando
+  // nenhuma consulta trouxe), com `fornecedorDeclarou` marcando a proveniência.
+  const fichaCadastral = buildFichaCadastral(cpfDigits, {
+    nomad, legitimuz, identidadeGerada, email: emailSecundario, emailReal: Boolean(emailReal),
+  });
+
   return {
     cpf: cpfDigits,
     consultaCompleta: { nomad, legitimuz },
@@ -397,12 +406,17 @@ export async function getFullBundle(cpfDigits) {
     Complemento: temValorReal(endereco?.LOGR_COMPLEMENTO) ? endereco.LOGR_COMPLEMENTO : 'S/C',
     // E-mail real (NomadPay, senão Legitimuz) quando existir; só fabrica um a
     // partir do nome se nenhuma das duas tiver e-mail da pessoa.
-    emailSecundario: pickEmailReal(nomad, legitimuz) || generateRandomEmail(nome),
+    emailSecundario,
+    // Tipo do documento descrito pelos quatro campos abaixo — é sempre o RG
+    // impresso (numa CNH, a linha "doc. identidade / órgão emissor / UF"), e
+    // não o `tipo` da resposta (que diz qual documento foi gerado: CNH ou RG).
+    DocumentoTipo: identidadeGerada ? 'RG' : null,
     DocumentoNumero: identidadeGerada?.numero || null,
     DocumentoOrgao: identidadeGerada?.orgao || null,
     DocumentoUF: identidadeGerada?.uf || null,
     DocumentoEmissao: identidadeGerada?.emissao || null,
     DocumentoNaturalidade: identidadeGerada?.naturalidade || null,
+    fichaCadastral,
     ip,
     document,
     selfie,
