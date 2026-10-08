@@ -650,9 +650,15 @@ function generateRandomRG() {
   return `${num}${digito}`;
 }
 
-function formatRgRj(valor) {
-  const digits = String(valor).replace(/\D/g, '').slice(0, 9).padEnd(9, String(Math.floor(Math.random() * 10)));
-  return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}-${digits.slice(8)}`;
+// document_number da Didit neste RG: 6–13 dígitos, sem ponto/hífen (NNNNNN…N).
+function formatRgDocumentoNumber(valor) {
+  let digits = String(valor ?? '').replace(/\D/g, '');
+  while (digits.length < 9) digits += String(Math.floor(Math.random() * 9) + 1);
+  return digits.slice(0, 13);
+}
+
+function generateRandomCnh() {
+  return Math.floor(Math.random() * 100000000000).toString().padStart(11, '0');
 }
 
 function generateRandomDate(startYear, endYear) {
@@ -807,12 +813,12 @@ export function buildRgDocumentData(cpfInput, apiData, { molde } = {}) {
   const endereco = p?.enderecos?.[0];
   const uf = endereco?.UF || 'DF';
   const anoNascimento = d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC.split('/')[2] : null;
-  // Molde forçado manda no emissor: o cartão do RJ é do DETRAN e o número segue
-  // "XX.XXX.XXX-X" — a Didit valida o formato por subtipo (RIO_DE_JANEIRO_ID_CARD).
+  // Molde forçado manda no emissor: o cartão do RJ é do DETRAN.
+  // document_number = DNI; formato Didit = 6–13 dígitos (sem máscara).
   const ufEmissao = molde || resolveUfEmissao(d, uf);
   const orgaoEmissor = molde === 'RJ' ? 'DETRAN' : resolveOrgaoEmissorRg(d);
   const rgBruto = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
-  const registroGeral = ufEmissao === 'RJ' ? formatRgRj(rgBruto) : rgBruto;
+  const registroGeral = formatRgDocumentoNumber(rgBruto);
   const dataExpedicao = generateRandomDate(2017, 2022);
   return {
     documentType: 'rg',
@@ -856,11 +862,11 @@ export function buildDocumentData(cpfInput, apiData) {
     return { ...buildRgDocumentData(cpfInput, apiData, { molde: variante.tuning.molde }), tuning: variante.tuning };
   }
 
-  // Com CNH real vira CNH; sem, vira RG no molde que a Didit aceita.
-  const temCnh = Boolean(cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO');
-  if (!temCnh) {
-    return { ...buildRgDocumentData(cpfInput, apiData, { molde: RG_MOLDE_PRODUCAO }), tuning: RG_REAL };
-  }
+  // Sempre CNH — é o único modelo que a Didit classifica de forma confiável.
+  // Sem número real de CNH no cadastro, gera um de 11 dígitos.
+  const numeroCnh = cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO'
+    ? cnh.NUMERO_CNH
+    : generateRandomCnh();
 
   const rg = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
   const orgaoEmissor = resolveOrgaoEmissorCnh(d);
@@ -892,7 +898,7 @@ export function buildDocumentData(cpfInput, apiData) {
       cpf: formatCpf(d.CPF || cpfInput),
       dataNascimento: naturalidade ? `${nasc} ${naturalidade}` : nasc,
       filiacao: mae,
-      registro: cnh.NUMERO_CNH,
+      registro: numeroCnh,
       validade,
       habilitacao,
       categoria: '',
