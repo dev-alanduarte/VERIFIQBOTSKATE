@@ -768,9 +768,16 @@ function resolveUfEmissao(d, fallbackUf) {
 // Fonte original do RG (Segoe UI Bold) com tinta e erosão originais — foi a
 // configuração com melhor OCR na Didit (nome lido sem erro). Tahoma regular/
 // peso médio também passavam, mas trocavam uma letra do nome.
-// blur 0.4 / tinta #3a3f33 / erosão 0.35: mais apagado e macio, ainda lido
-// sem erro pela Didit (nome completo). Blur 0.5 já derruba a leitura do nome.
-const RG_REAL = { textColor: '#3a3f33', erodePx: 0.35, blur: 'blur(0.4px)', crispText: true, renderScale: 4 };
+// blur 0.4 / tinta #3a3f33 / erosão 0.35: mais apagado e macio, lido sem erro
+// pela Didit (nome completo). Sem erosão ela não lê o nome; blur 0.5 idem.
+// Faixa em que a Didit lê o nome: texto nítido, erosão ~0.3 (0.2 e 0 falham),
+// blur só por operação (qualquer blur uniforme na camada falha). Letra um
+// ponto maior pra parecer mais encorpada sem engrossar o traço.
+// Corpo +2 estoura a zona do nome (NAME_NOT_DETECTED); +1 é o teto.
+const RG_REAL = {
+  textColor: '#22261c', erodePx: 0.3, boldenPx: 0.35, blur: 'blur(0.18px)', layerBlur: 0,
+  fontSizeDelta: 1, crispText: true, renderScale: 4,
+};
 // Molde que a Didit classifica (RIO_DE_JANEIRO_ID_CARD_GENERIC). MG e SP
 // reprovaram em COULD_NOT_DETECT_DOCUMENT_TYPE mesmo com qualidade 100; os
 // outros 23 não foram testados — DOCUMENTO_RG_VARIANTE=<UF>-real testa um deles
@@ -1206,7 +1213,7 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
 
   if (photo) drawPhoto(draftCtx, photo, RG_PHOTO_BOX, RG_IMAGE_POSITION);
 
-  const drawText = (ctx) => Object.keys(RG_TEXT_POSITIONS).forEach((field) => {
+  const drawText = (ctx, blurFor = textBlur) => Object.keys(RG_TEXT_POSITIONS).forEach((field) => {
     const pos = RG_TEXT_POSITIONS[field];
     const value = String(formData[field] ?? '');
     if (!pos || !value) return;
@@ -1234,24 +1241,27 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
     // o peso visual sem perder opacidade no núcleo. Só nos campos impressos
     // (não na assinatura, que já é fonte cursiva fina).
     const erode = (drawFn) => {
-      if (!isSignature) ctx.filter = textBlur;
+      if (!isSignature) ctx.filter = blurFor;
       drawFn();
-      // boldenPx: contorno na própria cor engrossa o traço de forma gradual —
-      // peso "médio" entre o regular (fino) e o bold (pesado) da Tahoma.
-      if (!isSignature && boldenPx > 0) {
-        ctx.save();
-        ctx.strokeStyle = textColor;
-        ctx.lineWidth = boldenPx;
-        ctx.lineJoin = 'round';
-        drawFn(true);
-        ctx.restore();
-      }
       ctx.filter = 'none';
       if (!isSignature && erodePx > 0) {
         ctx.save();
         ctx.globalCompositeOperation = 'destination-out';
         ctx.strokeStyle = 'black';
-        ctx.lineWidth = erodePx;
+        // Proporcional ao corpo: valor fixo afinava demais os campos menores
+        // do verso (registro, local, matrícula) em relação ao nome.
+        ctx.lineWidth = erodePx * (fontSize / 11);
+        drawFn(true);
+        ctx.restore();
+      }
+      // boldenPx DEPOIS da erosão: contorno na própria cor preenche o sulco
+      // que a erosão abre no contorno — engrossa sem deixar a letra "vazada"
+      // (contorno antes da erosão deixava borda escura com miolo claro).
+      if (!isSignature && boldenPx > 0) {
+        ctx.save();
+        ctx.strokeStyle = textColor;
+        ctx.lineWidth = boldenPx;
+        ctx.lineJoin = 'round';
         drawFn(true);
         ctx.restore();
       }
@@ -1292,6 +1302,22 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
     return canvas;
   }
 
+  // Texto nítido (preenchimento + erosão secos) numa camada própria, borrada
+  // inteira ao compor: blur aplicado por operação de desenho vaza escuro pra
+  // fora da letra e a erosão abre um anel claro no contorno (letra "vazada").
+  const drawTextLayer = (ctx) => {
+    const layer = createCanvas(canvas.width, canvas.height);
+    const layerCtx = layer.getContext('2d');
+    layerCtx.scale(renderScale, renderScale);
+    drawText(layerCtx, textBlur);
+    // layerBlur em px do canvas final: 0.4/0.8/1.6 derrubam a leitura do nome na Didit.
+    const layerBlur = tuning.layerBlur ?? 0;
+    ctx.save();
+    if (layerBlur > 0) ctx.filter = `blur(${layerBlur}px)`;
+    ctx.drawImage(layer, 0, 0);
+    ctx.restore();
+  };
+
   // moldeSharpen: em vez de borrar o texto pra casar com o molde de 487px,
   // amplia o molde com Lanczos + unsharp pra ele se aproximar do texto —
   // o documento inteiro vira "um scan nítido só" e a Didit lê melhor.
@@ -1305,16 +1331,13 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
     finalCtx.save();
     finalCtx.scale(renderScale, renderScale);
     if (photo) drawPhoto(finalCtx, photo, RG_PHOTO_BOX, RG_IMAGE_POSITION);
-    drawText(finalCtx);
     finalCtx.restore();
+    drawTextLayer(finalCtx);
     return canvas;
   }
 
   finalCtx.drawImage(draft, 0, 0, canvas.width, canvas.height);
-  finalCtx.save();
-  finalCtx.scale(renderScale, renderScale);
-  drawText(finalCtx);
-  finalCtx.restore();
+  drawTextLayer(finalCtx);
   return canvas;
 }
 
