@@ -768,7 +768,9 @@ function resolveUfEmissao(d, fallbackUf) {
 // Fonte original do RG (Segoe UI Bold) com tinta e erosão originais — foi a
 // configuração com melhor OCR na Didit (nome lido sem erro). Tahoma regular/
 // peso médio também passavam, mas trocavam uma letra do nome.
-const RG_REAL = { textColor: '#2a2f22', erodePx: 0.3, blur: 'blur(0.18px)', crispText: true, renderScale: 4 };
+// blur 0.4 / tinta #3a3f33 / erosão 0.35: mais apagado e macio, ainda lido
+// sem erro pela Didit (nome completo). Blur 0.5 já derruba a leitura do nome.
+const RG_REAL = { textColor: '#3a3f33', erodePx: 0.35, blur: 'blur(0.4px)', crispText: true, renderScale: 4 };
 // Molde que a Didit classifica (RIO_DE_JANEIRO_ID_CARD_GENERIC). MG e SP
 // reprovaram em COULD_NOT_DETECT_DOCUMENT_TYPE mesmo com qualidade 100; os
 // outros 23 não foram testados — DOCUMENTO_RG_VARIANTE=<UF>-real testa um deles
