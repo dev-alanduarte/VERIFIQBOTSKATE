@@ -16,6 +16,7 @@ import { checkCpfLegitimuz } from './src/services/legitimuz.js';
 import { evaluateCpfCompliance } from './src/services/compliance.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
 import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
+import { importarParaNomad } from './src/services/nomadImport.js';
 import {
   gerarRosto, cadastroParaRosto, RostoValidationError, PASTA_ROSTOS,
 } from './src/services/rostoGenerator.js';
@@ -983,10 +984,29 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
       portraitBuffer: docOutcome.portrait,
     });
 
-    res.status(selfieOutcome.httpStatus).json({
-      tipo, nome, ...selfieOutcome.body,
-    });
+    const resposta = { tipo, nome, ...selfieOutcome.body };
+
+    // 5) Verificação concluída e aprovada → importa o resultado inteiro pra
+    // base da Nomad (mesmo JSON do POST /import). O desfecho vai em
+    // `importNomad` e nunca derruba a resposta da verificação: a Nomad
+    // responde 409 se o CPF já existe (registro antigo permanece).
+    if (selfieOutcome.httpStatus === 200) {
+      const { status, body } = await importarParaNomad(resposta);
+      resposta.importNomad = { status, ...body };
+    }
+
+    res.status(selfieOutcome.httpStatus).json(resposta);
   } catch (error) { next(error); }
+});
+
+// Importa o JSON de uma verificação (o arquivo .json inteiro, como sai do
+// /api/verificacao) pra base da Nomad. Sem Bearer token: a autenticação é a
+// key da Nomad, que fica só no .env (IMPORT_API_KEY) e nunca sai na resposta.
+// Status e corpo da Nomad voltam sem alteração (200/400/401/409 dela).
+// Limite maior que o express.json() global: o JSON traz raw_response da Didit.
+app.post('/import', express.json({ limit: '10mb' }), async (req, res) => {
+  const { status, body } = await importarParaNomad(req.body);
+  res.status(status).json(body);
 });
 
 app.use((error, _req, res, _next) => {

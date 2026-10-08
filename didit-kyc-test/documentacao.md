@@ -230,6 +230,44 @@ antes de continuar). Pra a maioria dos casos, `/api/verificacao` é mais simples
 
 ---
 
+## `POST /import` — importa o resultado pra base da Nomad
+
+Recebe o JSON de uma verificação (o arquivo `.json` inteiro, como sai do
+`POST /api/verificacao`) e envia pra `POST https://nomadpay.pro/importar`, sem
+embrulhar. **Não exige Bearer token**: a autenticação é a key da Nomad, que
+fica só no `.env` do servidor (`IMPORT_API_KEY`) e nunca aparece na resposta.
+
+`Content-Type: application/json` — corpo: o JSON completo. Ele precisa ter
+`resumoCompleto`, `consultaCompleta` ou `nomad`, com `pessoa` ou `consulta` e
+um CPF de 11 dígitos; pode vir completo (`tipo`, `liveness`, `faceSearch`,
+`faceMatch`, `fichaCadastral`, `legitimuz`, `document`, `selfie`, `arquivos`).
+
+A resposta é **a da Nomad, sem alteração** (status e corpo):
+
+| Status | Corpo |
+|---|---|
+| `200` | `{"success":true,"message":"CPF 00000000000 importado com sucesso.","nome":"NOME DA PESSOA","total":1}` |
+| `400` | `{"success":false,"message":"CPF não encontrado ou inválido no JSON"}` |
+| `401` | `{"success":false,"message":"informe a key"}` ou `{"success":false,"message":"key inválida"}` |
+| `409` | `{"success":false,"message":"CPF 00000000000 já existe na base.","nome":"NOME DA PESSOA"}` — CPF repetido **não atualiza**, o registro antigo permanece |
+
+Só dois status são nossos, não da Nomad: `500` quando `IMPORT_API_KEY` não
+está configurada e `502` quando a Nomad não respondeu (rede/timeout).
+
+Depois de importado, a consulta fica em `GET https://nomadpay.pro/api/v1?cpf=00000000000`
+(sem key): o cadastro sai em `data.pessoa`, o resto do arquivo em `data.kyc`.
+Fotos e links assinados não são gravados.
+
+**Importação automática.** O `POST /api/verificacao`, quando termina **aprovado
+(`200`)**, já envia o resultado inteiro pra Nomad por conta própria e devolve o
+desfecho em `importNomad` (`{"status": 200, "success": true, ...}` — o mesmo
+corpo da tabela acima, mais o `status`). Uma falha na importação **não derruba**
+a verificação: ela continua `200`, só `importNomad` mostra o erro. Use o
+`POST /import` manual pra reenviar um JSON salvo ou importar um resultado que
+não passou por esse endpoint.
+
+---
+
 ## `GET /api/cpf?cpf=<11 dígitos>`
 
 Consulta pública de dados cadastrais do CPF na **NomadPay** (nome, filiação, RG,
@@ -839,6 +877,7 @@ docker-compose down -v         # parar e apagar os dados do Postgres
 | `DIDIT_IP_WORKFLOW_ID` | Para `POST /api/sessao` | `workflow_id` (Console da Didit) de um workflow com os módulos **Email** + **Device & IP Analysis** habilitados juntos. Sem isso, `POST /api/sessao` responde `500`. |
 | `EMAIL_VERIFICATION_MAX_AGE_MINUTES` | Não (padrão `30`) | Prazo que um email "Approved" em `GET /api/sessao/:id` continua valendo pra `/api/verificacao` e `/api/ip`. |
 | `CPF_CONSULTA_MAX_AGE_MINUTES` | Não (padrão `30`) | Prazo que uma consulta de CPF (`/api/cpf`, `/api/legitimuz` ou `/api/consulta`) continua valendo pra `POST /api/sessao` aceitar sem pedir a consulta de novo. |
+| `IMPORT_API_KEY` | `POST /import` e a importação automática no fim de `POST /api/verificacao` | Key da Nomad (`X-Api-Key` em `https://nomadpay.pro/importar`). Sem ela, o `/import` responde `500` e `importNomad` vem com `status: 500`. |
 | `OPENAI_API_KEY` (ou `API_KEY_OPENAI`) | Para `POST /api/gerar-rosto` e a foto automática em `POST /api/verificacao` | Chave da OpenAI (`gpt-image-2`). Sem ela, os dois falham (`500` com mensagem clara) — o servidor avisa no boot se estiver faltando. |
 | `BLOCK_DECEASED` | Não (padrão bloqueia) | Se for exatamente `"false"`, óbito (Legitimuz) deixa de bloquear a geração do documento. |
 | `BLOCK_PEP` | Não (padrão não bloqueia) | Se for exatamente `"true"`, PEP (Legitimuz) passa a bloquear a geração do documento. |
