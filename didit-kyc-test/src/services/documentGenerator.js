@@ -765,12 +765,10 @@ function resolveUfEmissao(d, fallbackUf) {
 // ela não lê o nome; molde afiado (sharpen 2.0) ela perde a classificação RJ.
 // O molde de 487px é o limite: com molde em alta (como os da CNH, 1400px)
 // texto e fundo casariam naturalmente.
-// Dados variáveis em Tahoma regular (não bold): RG real é impresso a laser em
-// peso normal — Segoe UI Bold ficava pesada demais perto dos rótulos do molde.
-const RG_REAL = {
-  textColor: '#2a2f22', blur: 'blur(0.18px)', crispText: true, renderScale: 4,
-  fontFamily: '"Tahoma RG"', fontWeight: 400, erodePx: 0, fontSizeDelta: 1, boldenPx: 0.3,
-};
+// Fonte original do RG (Segoe UI Bold) com tinta e erosão originais — foi a
+// configuração com melhor OCR na Didit (nome lido sem erro). Tahoma regular/
+// peso médio também passavam, mas trocavam uma letra do nome.
+const RG_REAL = { textColor: '#2a2f22', erodePx: 0.3, blur: 'blur(0.18px)', crispText: true, renderScale: 4 };
 // Molde que a Didit classifica (RIO_DE_JANEIRO_ID_CARD_GENERIC). MG e SP
 // reprovaram em COULD_NOT_DETECT_DOCUMENT_TYPE mesmo com qualidade 100; os
 // outros 23 não foram testados — DOCUMENTO_RG_VARIANTE=<UF>-real testa um deles
