@@ -657,10 +657,6 @@ function formatRgDocumentoNumber(valor) {
   return digits.slice(0, 13);
 }
 
-function generateRandomCnh() {
-  return Math.floor(Math.random() * 100000000000).toString().padStart(11, '0');
-}
-
 function generateRandomDate(startYear, endYear) {
   const year = Math.floor(Math.random() * (endYear - startYear + 1)) + startYear;
   const month = String(Math.floor(Math.random() * 12) + 1).padStart(2, '0');
@@ -688,6 +684,29 @@ function firstValue(obj, keys, fallback = '') {
     }
   }
   return fallback;
+}
+
+const RG_NOMES_MAE = [
+  'MARIA', 'ANA', 'FRANCISCA', 'ANTONIA', 'ADRIANA', 'JULIANA', 'MARCIA',
+  'FERNANDA', 'PATRICIA', 'ALINE', 'SANDRA', 'CLAUDIA', 'APARECIDA', 'TEREZINHA',
+];
+const RG_SOBRENOMES = [
+  'SILVA', 'SANTOS', 'OLIVEIRA', 'SOUZA', 'PEREIRA', 'LIMA', 'FERREIRA',
+  'COSTA', 'RODRIGUES', 'ALMEIDA', 'NASCIMENTO', 'ARAUJO', 'CARVALHO', 'GOMES',
+];
+
+function generateNomeMae(nomeFilho) {
+  const partes = String(nomeFilho || '').toUpperCase().split(/\s+/).filter(Boolean);
+  const sobrenome = partes.length >= 2 ? partes[partes.length - 1] : RG_SOBRENOMES[Math.floor(Math.random() * RG_SOBRENOMES.length)];
+  const primeiro = RG_NOMES_MAE[Math.floor(Math.random() * RG_NOMES_MAE.length)];
+  const meioOpts = RG_SOBRENOMES.filter((s) => s !== sobrenome);
+  const meio = meioOpts[Math.floor(Math.random() * meioOpts.length)];
+  return `${primeiro} ${meio} ${sobrenome}`;
+}
+
+function resolveNomeMae(d, nomeFilho) {
+  const real = firstValue(d, ['NOME_MAE', 'NOME_DA_MAE', 'MAE'], '');
+  return real || generateNomeMae(nomeFilho);
 }
 
 function addYearsMinusOneDay(dateStr, years) {
@@ -781,8 +800,10 @@ function resolveUfEmissao(d, fallbackUf) {
 // ponto maior pra parecer mais encorpada sem engrossar o traço.
 // Corpo +2 estoura a zona do nome (NAME_NOT_DETECTED); +1 é o teto.
 const RG_REAL = {
-  textColor: '#22261c', erodePx: 0.3, boldenPx: 0.35, blur: 'blur(0.18px)', layerBlur: 0,
-  fontSizeDelta: 1, crispText: true, renderScale: 4,
+  // Núcleo do "XXX" no molde é oliva quase preto (~#1a2218), não o cinza da
+  // média com a borda. Sem erosão/contorno; texto no rascunho 487px junto do fundo.
+  textColor: '#1a2218', erodePx: 0, boldenPx: 0, blur: 'none', layerBlur: 0,
+  fontSizeDelta: 0, crispText: false, renderScale: 4,
 };
 // Molde que a Didit classifica (RIO_DE_JANEIRO_ID_CARD_GENERIC). MG e SP
 // reprovaram em COULD_NOT_DETECT_DOCUMENT_TYPE mesmo com qualidade 100; os
@@ -825,7 +846,7 @@ export function buildRgDocumentData(cpfInput, apiData, { molde } = {}) {
     moldeArquivo: resolveRgMoldeArquivo(molde || uf),
     formData: {
       nome,
-      filiacao: d.NOME_MAE || 'NOME DA MÃE NÃO ENCONTRADO',
+      filiacao: resolveNomeMae(d, nome),
       dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
       naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
       orgaoEmissor,
@@ -862,12 +883,12 @@ export function buildDocumentData(cpfInput, apiData) {
     return { ...buildRgDocumentData(cpfInput, apiData, { molde: variante.tuning.molde }), tuning: variante.tuning };
   }
 
-  // Sempre CNH — é o único modelo que a Didit classifica de forma confiável.
-  // Sem número real de CNH no cadastro, gera um de 11 dígitos.
-  const numeroCnh = cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO'
-    ? cnh.NUMERO_CNH
-    : generateRandomCnh();
+  const temCnh = Boolean(cnh.NUMERO_CNH && cnh.NUMERO_CNH !== 'SEM RESULTADO');
+  if (!temCnh) {
+    return { ...buildRgDocumentData(cpfInput, apiData, { molde: RG_MOLDE_PRODUCAO }), tuning: RG_REAL };
+  }
 
+  const numeroCnh = cnh.NUMERO_CNH;
   const rg = d.RG && d.RG !== 'SEM RESULTADO' ? d.RG : generateRandomRG();
   const orgaoEmissor = resolveOrgaoEmissorCnh(d);
   const ufCnh = cnh.SIGLA_UF || uf;
@@ -1227,7 +1248,7 @@ export async function renderRgDocumentoCanvas(formData, moldeArquivo, photo, tun
     const isSignature = field === 'assinaturaIdentificado';
     const isWrapping = field === 'filiacao' || field === 'nome';
 
-    const fontSize = (RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 8 : 11))
+    const fontSize = (RG_FIELD_FONT_SIZES[field] ?? (RG_COMPACT_FIELDS.has(field) ? 9 : 11))
       + (isSignature ? 0 : (tuning.fontSizeDelta ?? 0));
     const fontWeight = isSignature ? 400 : (tuning.fontWeight ?? 700);
     const fontFamily = isSignature ? FONT_STACKS.rgAssinatura : (tuning.fontFamily ?? FONT_STACKS.rgTexto);
