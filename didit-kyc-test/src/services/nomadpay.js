@@ -12,8 +12,28 @@ const NOT_FOUND_MESSAGE = 'CPF nao encontrado no sistema de busca.';
 // a Legitimuz como alternativa (falha técnica) e quando é mesmo "não encontrado".
 const NOT_FOUND_PATTERN = /n[aã]o encontrad[oa]/i;
 
+function timeoutMs() {
+  return Number(process.env.NOMADPAY_TIMEOUT_MS || 8000);
+}
+
 export async function lookupCpfNomadPay(cpfDigits) {
-  const response = await fetch(`${NOMADPAY_BASE}?cpf=${cpfDigits}`);
+  const ms = timeoutMs();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  let response;
+  try {
+    response = await fetch(`${NOMADPAY_BASE}?cpf=${cpfDigits}`, { signal: controller.signal });
+  } catch (error) {
+    const aborted = error.name === 'AbortError';
+    return {
+      found: false,
+      technicalError: true,
+      message: aborted ? `timeout na NomadPay após ${ms}ms` : error.message,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+
   const text = await response.text();
   let raw;
   try {

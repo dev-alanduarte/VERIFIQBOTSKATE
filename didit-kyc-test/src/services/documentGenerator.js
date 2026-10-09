@@ -858,6 +858,7 @@ export function buildRgDocumentData(cpfInput, apiData, { molde } = {}) {
       assinaturaIdentificado: formatRgAssinatura(nome),
     },
     identidade: {
+      gerado: 'RG',
       numero: registroGeral, orgao: orgaoEmissor, uf: ufEmissao, emissao: dataExpedicao,
       naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
     },
@@ -937,6 +938,7 @@ export function buildDocumentData(cpfInput, apiData) {
       numeroFormulario: `${ufCnh}${String(Math.floor(Math.random() * 1e9)).padStart(9, '0')}`,
     },
     identidade: {
+      gerado: 'CNH',
       numero: rg, orgao: orgaoEmissor, uf: ufEmissao, emissao,
       naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
     },

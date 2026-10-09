@@ -243,7 +243,7 @@ async function getLatestCpfConsulta(cpfDigits, source) {
   const { rows } = await pool.query(
     `SELECT found, raw_response FROM cpf_consultas
      WHERE cpf_digits = $1 AND source = $2
-     ORDER BY created_at DESC LIMIT 1`,
+     ORDER BY found DESC, created_at DESC LIMIT 1`,
     [cpfDigits, source],
   );
   if (!rows[0]) return null;

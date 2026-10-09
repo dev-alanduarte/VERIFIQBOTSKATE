@@ -12,6 +12,7 @@ import {
   recordEmailVerificationAttempt, findVerifiedEmail, findRecentCpfConsulta,
 } from './src/db.js';
 import { lookupCpfNomadPay } from './src/services/nomadpay.js';
+import { lookupCpfFdx } from './src/services/fdx.js';
 import { checkCpfLegitimuz } from './src/services/legitimuz.js';
 import { evaluateCpfCompliance } from './src/services/compliance.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
@@ -65,30 +66,29 @@ const sessions = new Map();
 
 app.use(express.json());
 
-// A página de demo (public/) é só mais um consumidor da API — chama os mesmos
-// endpoints /api/* e precisa do mesmo Bearer token que qualquer cliente externo.
-// Como não tem login no navegador, o token de demonstração (DEMO_API_TOKEN, criado
-// com `npm run token:create`) é injetado no HTML aqui no servidor, nunca hardcoded
-// no JS estático. Só a index.html passa por aqui; os demais arquivos (app.js,
-// imagens, moldes) continuam servidos direto por express.static.
-app.get(['/', '/index.html'], (_req, res) => {
-  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf-8');
-  const withToken = html.replace(
-    '</head>',
-    `<script>window.API_TOKEN = ${JSON.stringify(process.env.DEMO_API_TOKEN || '')};</script>\n</head>`,
-  );
-  res.type('html').send(withToken);
-});
-app.use(express.static('public'));
-app.use('/cnhconfig', express.static(path.join(process.cwd(), 'GERADORCNH', 'public', 'cnhconfig')));
-app.use('/rostos', express.static(PASTA_ROSTOS));
+// Página de demo (public/) — desligada por padrão. Não é o que deixa a API lenta
+// (isso é timeout FDX/Nomad), mas em produção só os /api/* importam.
+const serveFrontend = process.env.SERVE_FRONTEND === 'true';
+if (serveFrontend) {
+  app.get(['/', '/index.html'], (_req, res) => {
+    const html = fs.readFileSync(path.join(process.cwd(), 'public', 'index.html'), 'utf-8');
+    const withToken = html.replace(
+      '</head>',
+      `<script>window.API_TOKEN = ${JSON.stringify(process.env.DEMO_API_TOKEN || '')};</script>\n</head>`,
+    );
+    res.type('html').send(withToken);
+  });
+  app.use(express.static('public'));
+  app.use('/cnhconfig', express.static(path.join(process.cwd(), 'GERADORCNH', 'public', 'cnhconfig')));
+  app.use('/rostos', express.static(PASTA_ROSTOS));
+}
 
 function requireApiKey(_req, res, next) {
   if (!apiKey) return res.status(500).json({ error: 'DIDIT_API_KEY não configurada.' });
   next();
 }
 
-const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: 120 });
+const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: Number(process.env.CPF_LOOKUP_RATE_MAX || 0) || 10_000 });
 
 // A "conta" nesta demo é a pessoa sendo verificada (o CPF), não o navegador de quem
 // está testando — daí vendor_data vir de nome+CPF em vez de uma sessão de cookie:
@@ -158,11 +158,33 @@ function buildNomadShapeFromLegitimuz(cpfDigits, legitimuzData) {
 // fonte alternativa antes de desistir. Centraliza essa regra (e a persistência das
 // duas consultas) pra não duplicar em /api/cpf e /api/verificacao.
 async function resolveCpfData(cpfDigits) {
-  const nomadResult = await lookupCpfNomadPay(cpfDigits);
+  const fdxPromise = process.env.FDX_API_TOKEN
+    ? lookupCpfFdx(cpfDigits)
+    : Promise.resolve(null);
+  const [nomadResult, fdxResult] = await Promise.all([lookupCpfNomadPay(cpfDigits), fdxPromise]);
+
   recordCpfConsulta(cpfDigits, 'nomadpay', nomadResult.found, nomadResult.found ? nomadResult.data : nomadResult.raw)
     .catch((error) => console.error('Falha ao registrar consulta de CPF (nomadpay):', error.message));
 
-  if (nomadResult.found || !nomadResult.technicalError || !process.env.LEGITIMUZ_API_KEY) {
+  if (nomadResult.found) {
+    return { nomadResult, legitimuzResult: null };
+  }
+
+  if (fdxResult) {
+    recordCpfConsulta(cpfDigits, 'fdx', fdxResult.found, fdxResult.found ? fdxResult.data : fdxResult.raw)
+      .catch((error) => console.error('Falha ao registrar consulta de CPF (fdx):', error.message));
+  }
+
+  if (fdxResult?.found) {
+    recordCpfConsulta(cpfDigits, 'nomadpay', true, fdxResult.data)
+      .catch((error) => console.error('Falha ao registrar fallback FDX como nomadpay:', error.message));
+    return {
+      nomadResult: { found: true, status: 200, data: fdxResult.data, fromFdxFallback: true },
+      legitimuzResult: null,
+    };
+  }
+
+  if (!nomadResult.technicalError || !process.env.LEGITIMUZ_API_KEY) {
     return { nomadResult, legitimuzResult: null };
   }
 
@@ -182,6 +204,8 @@ async function resolveCpfData(cpfDigits) {
   }
 
   const fallbackData = buildNomadShapeFromLegitimuz(cpfDigits, legitimuzResult.data);
+  recordCpfConsulta(cpfDigits, 'nomadpay', true, fallbackData)
+    .catch((error) => console.error('Falha ao registrar fallback Legitimuz como nomadpay:', error.message));
   return {
     nomadResult: { found: true, status: 200, data: fallbackData, fromLegitimuzFallback: true },
     legitimuzResult,
@@ -362,14 +386,16 @@ async function performDocumentVerification({ cpfDigits, nome, front, back, ident
   // Guarda o que foi enviado (documento gerado/enviado frente/verso) já aqui, antes
   // de qualquer bloqueio — "tudo que foi enviado" precisa ficar recuperável mesmo
   // que o resto do fluxo pare, e reaproveitável depois via /api/arquivos.
-  recordVerificationFile(cpfDigits, vendorData, 'document_front', front.mimetype, front.buffer).catch((error) => {
-    console.error('Falha ao registrar arquivo (document_front):', error.message);
-  });
-  if (back) {
-    recordVerificationFile(cpfDigits, vendorData, 'document_back', back.mimetype, back.buffer).catch((error) => {
-      console.error('Falha ao registrar arquivo (document_back):', error.message);
-    });
-  }
+  await Promise.all([
+    recordVerificationFile(cpfDigits, vendorData, 'document_front', front.mimetype, front.buffer).catch((error) => {
+      console.error('Falha ao registrar arquivo (document_front):', error.message);
+    }),
+    back
+      ? recordVerificationFile(cpfDigits, vendorData, 'document_back', back.mimetype, back.buffer).catch((error) => {
+        console.error('Falha ao registrar arquivo (document_back):', error.message);
+      })
+      : null,
+  ]);
 
   const form = new FormData();
   form.append('front_image', new Blob([front.buffer], { type: front.mimetype }), front.originalname || 'front.png');
@@ -608,6 +634,19 @@ async function performSelfieVerification({
   const faceMatch = await parseDiditResponse(faceMatchResponse);
 
   return finalize(200, faceMatch.face_match?.status || 'approved', { liveness, faceSearch, faceMatch });
+}
+
+async function anexarImportNomad(resposta, cpfDigits) {
+  let payload = resposta;
+  if (cpfDigits && !payload.resumoCompleto) {
+    const resumoCompleto = await getFullBundle(cpfDigits).catch((error) => {
+      console.error('Falha ao montar o resumo completo do CPF:', error.message);
+      return null;
+    });
+    if (resumoCompleto) payload = { ...resposta, resumoCompleto };
+  }
+  const { status, body } = await importarParaNomad(payload);
+  return { ...payload, importNomad: { status, ...body } };
 }
 
 // ===================== Endpoints =====================
@@ -971,7 +1010,10 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     const front = { buffer: frenteBuffer, mimetype: 'image/png', originalname: 'frente.png' };
     const back = { buffer: versoBuffer, mimetype: 'image/png', originalname: 'verso.png' };
     const docOutcome = await performDocumentVerification({ cpfDigits, nome, front, back, identidade });
-    if (docOutcome.blocked) return res.status(docOutcome.httpStatus).json({ tipo, nome, ...docOutcome.body });
+    if (docOutcome.blocked) {
+      const resposta = await anexarImportNomad({ tipo, nome, ...docOutcome.body }, cpfDigits);
+      return res.status(docOutcome.httpStatus).json(resposta);
+    }
 
     // 4) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
     // navegador: prova de vida + face search + face match contra o retrato extraído).
@@ -984,17 +1026,10 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
       portraitBuffer: docOutcome.portrait,
     });
 
-    const resposta = { tipo, nome, ...selfieOutcome.body };
-
-    // 5) Verificação concluída e aprovada → importa o resultado inteiro pra
-    // base da Nomad (mesmo JSON do POST /import). O desfecho vai em
-    // `importNomad` e nunca derruba a resposta da verificação: a Nomad
-    // responde 409 se o CPF já existe (registro antigo permanece).
-    if (selfieOutcome.httpStatus === 200) {
-      const { status, body } = await importarParaNomad(resposta);
-      resposta.importNomad = { status, ...body };
-    }
-
+    // Importa pra Nomad em qualquer desfecho da Didit (Approved, 409 de
+    // duplicidade, selfie reprovada etc.). Falha da Nomad não derruba a
+    // resposta da verificação — vai só em `importNomad`.
+    const resposta = await anexarImportNomad({ tipo, nome, ...selfieOutcome.body }, cpfDigits);
     res.status(selfieOutcome.httpStatus).json(resposta);
   } catch (error) { next(error); }
 });
@@ -1036,7 +1071,7 @@ if (process.env.TRUST_PROXY !== 'true') {
       'visitante. Ver DEPLOY.md.',
   );
 }
-    if (!process.env.DEMO_API_TOKEN?.trim()) {
+if (serveFrontend && !process.env.DEMO_API_TOKEN?.trim()) {
   console.warn(
     '⚠️  DEMO_API_TOKEN não está definida — a página de demo (public/) não vai conseguir ' +
       'autenticar nas chamadas /api/*. Crie um token com `npm run token:create -- "Demo local"` ' +
@@ -1059,7 +1094,11 @@ initSchema()
           'Crie o primeiro com `npm run token:create -- "Nome do cliente"`.',
       );
     }
-    app.listen(port, () => console.log(`Teste aberto em http://localhost:${port}`));
+    app.listen(port, () => {
+      console.log(serveFrontend
+        ? `API + demo em http://localhost:${port}`
+        : `API em http://localhost:${port} (front desligado)`);
+    });
   })
   .catch((error) => {
     console.error('Falha ao inicializar o schema do Postgres (DATABASE_URL configurada?):', error.message);
