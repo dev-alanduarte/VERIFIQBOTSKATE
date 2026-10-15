@@ -10,6 +10,15 @@ import { checkCpfLegitimuz } from './legitimuz.js';
 // (`LEGITIMUZ_API_KEY`), ou não encontrar o CPF, não bloqueia por causa disso —
 // não dá pra confirmar nada, o que não é o mesmo que "está tudo bem".
 //
+// `httpStatus` é o status HTTP que o endpoint deve devolver quando `blocked`:
+// 403 pra óbito/PEP (quem integra — a Nomad — já reconhece esses dois `reason`
+// no 403 e rejeita a conta com o motivo certo) e 400 pra situação cadastral
+// irregular. Esse último NÃO vai como 403 de propósito: pra Nomad, um 403 com
+// `reason` desconhecido significa "fornecedor sem crédito/plano, tente de novo",
+// e o usuário entrava num loop de confirmação de e-mail sem saída (caso do CPF
+// com situação SUSPENSA em 15/10/2026). Como 400 ela já trata como "reprovado"
+// (mesma categoria da prova de vida reprovada), barra na hora e mostra o texto.
+//
 // `legitimuzResult` (opcional) deixa passar um resultado já buscado antes (ex.:
 // fallback de CPF quando a NomadPay falha tecnicamente) — evita consultar a
 // Legitimuz de novo pro mesmo CPF na mesma requisição. Devolve o resultado bruto
@@ -41,6 +50,7 @@ export async function evaluateCpfCompliance(cpfDigits, { legitimuzResult: preFet
     return {
       blocked: true,
       reason: 'DECEASED',
+      httpStatus: 403,
       message: 'CPF pertence a um titular falecido — geração de documento bloqueada.',
       pep, deceased, cpfIrregular, situacaoCadastral, legitimuzResult,
     };
@@ -50,6 +60,7 @@ export async function evaluateCpfCompliance(cpfDigits, { legitimuzResult: preFet
     return {
       blocked: true,
       reason: 'PEP',
+      httpStatus: 403,
       message: 'CPF pertence a uma Pessoa Exposta Politicamente (PEP) — geração de documento bloqueada.',
       pep, deceased, cpfIrregular, situacaoCadastral, legitimuzResult,
     };
@@ -59,6 +70,7 @@ export async function evaluateCpfCompliance(cpfDigits, { legitimuzResult: preFet
     return {
       blocked: true,
       reason: 'CPF_IRREGULAR',
+      httpStatus: 400,
       message: `CPF não está com situação cadastral regular na Receita Federal (${situacaoCadastral}) — geração de documento bloqueada.`,
       pep, deceased, cpfIrregular, situacaoCadastral, legitimuzResult,
     };

@@ -679,7 +679,7 @@ app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, nex
     }
 
     if (compliance.blocked) {
-      return res.status(403).json({ status: 'blocked', reason: compliance.reason, message: compliance.message });
+      return res.status(compliance.httpStatus).json({ status: 'blocked', reason: compliance.reason, error: compliance.message, message: compliance.message });
     }
 
     res.json(result.data);
@@ -788,6 +788,7 @@ app.post('/api/ip', requireBearerToken, requireApiKey, async (req, res, next) =>
       return res.status(403).json({
         status: 'blocked',
         reason: 'EMAIL_NAO_VERIFICADO',
+        error: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
         message: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
       });
     }
@@ -827,6 +828,26 @@ app.post('/api/sessao', requireBearerToken, requireApiKey, async (req, res, next
         message: 'Consulte o CPF antes: GET /api/cpf, /api/legitimuz ou /api/consulta — e depois chame /api/sessao com o mesmo cpf.',
       });
     }
+    // Gate de compliance ANTES de abrir a sessão de e-mail (mesmo gate de
+    // /api/cpf e /api/verificacao). Sem isso, um CPF que vai ser barrado lá na
+    // frente (óbito/PEP/situação cadastral irregular, conforme BLOCK_*) ainda
+    // recebia a tela de confirmação de e-mail, confirmava, e só então tomava o
+    // bloqueio — e quem integra reabria sessão nova, num loop de e-mail sem saída
+    // (CPF com situação SUSPENSA em 15/10/2026). Reaproveita a consulta Legitimuz
+    // já gravada pelo passo anterior; só consulta de novo se não houver uma.
+    const compliance = await evaluateCpfCompliance(cpfDigits, {
+      legitimuzResult: legitimuzConsulta?.found ? { found: true, data: legitimuzConsulta.data } : null,
+    });
+    if (!legitimuzConsulta?.found && compliance.legitimuzResult) {
+      const lr = compliance.legitimuzResult;
+      recordCpfConsulta(cpfDigits, 'legitimuz', lr.found, lr.found ? lr.data : lr.raw).catch((error) => {
+        console.error('Falha ao registrar consulta de CPF (legitimuz):', error.message);
+      });
+    }
+    if (compliance.blocked) {
+      return res.status(compliance.httpStatus).json({ status: 'blocked', reason: compliance.reason, error: compliance.message, message: compliance.message });
+    }
+
     const nome =
       (nomadConsulta?.found && nomadConsulta.data?.data?.pessoa?.dados?.NOME) ||
       (legitimuzConsulta?.found && legitimuzConsulta.data?.basic_data?.name) ||
@@ -957,6 +978,7 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
       return res.status(403).json({
         status: 'blocked',
         reason: 'EMAIL_NAO_VERIFICADO',
+        error: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
         message: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
       });
     }
@@ -975,7 +997,7 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
         .catch((error) => console.error('Falha ao registrar consulta de CPF (legitimuz):', error.message));
     }
     if (compliance.blocked) {
-      return res.status(403).json({ status: 'blocked', reason: compliance.reason, message: compliance.message });
+      return res.status(compliance.httpStatus).json({ status: 'blocked', reason: compliance.reason, error: compliance.message, message: compliance.message });
     }
 
     // 2) Foto 3x4 sintética a partir de nascimento/sexo da consulta — sempre

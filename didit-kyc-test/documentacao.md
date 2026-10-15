@@ -219,7 +219,7 @@ quando já foram calculados (a partir da 3ª etapa em diante):
 
 - Email ainda não confirmado → `403 {"status":"blocked","reason":"EMAIL_NAO_VERIFICADO",...}` (ver [Visão geral do ciclo](#visão-geral-do-ciclo)).
 - CPF não encontrado → `404` (mesmo formato de `GET /api/cpf`).
-- CPF bloqueado por PEP/óbito/situação cadastral irregular (conforme `BLOCK_*` no `.env` — por padrão só óbito) → `403 {"status":"blocked","reason":"DECEASED"|"PEP"|"CPF_IRREGULAR",...}`.
+- CPF bloqueado por PEP/óbito (conforme `BLOCK_*` no `.env` — por padrão só óbito) → `403 {"status":"blocked","reason":"DECEASED"|"PEP","error":...,"message":...}`. Situação cadastral irregular (`BLOCK_CPF_IRREGULAR=true`) → mesmo corpo com `reason: "CPF_IRREGULAR"`, mas **`400`** (ver [Bloqueado por compliance](#bloqueado-por-compliance)). **Todo `400`/`403` com `status: "blocked"` é definitivo para aquele CPF/e-mail: repetir a chamada (abrindo sessão de e-mail nova ou não) devolve o mesmo status.** Quem integra deve barrar o cadastro na hora e mostrar `error`, nunca tratar como erro técnico e reenfileirar — senão o usuário entra num loop de confirmação de e-mail sem saída.
 - Rosto já usado num documento de outro CPF → `409` (mesmo de `POST /api/document`).
 - Prova de vida reprovada / revisão manual → `400`/`202` (mesmo de `POST /api/selfie`), com `resumoCompleto`.
 - Rosto duplicado na selfie (mesmo do mesmo CPF num lote anterior — ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) → `409` (mesmo de `POST /api/selfie`), sem `resumoCompleto`.
@@ -348,15 +348,23 @@ Legitimuz também não encontrar (ou falhar), o fluxo segue pro `404` padrão ac
 
 **CPF inválido (`400`)**: `{ "error": "CPF inválido." }`
 
-**Bloqueado por compliance — PEP, óbito ou situação cadastral irregular (`403`)**:
+**Bloqueado por compliance — PEP ou óbito (`403`), situação cadastral irregular (`400`)**:
 
 ```json
-{ "status": "blocked", "reason": "DECEASED", "message": "CPF pertence a um titular falecido — geração de documento bloqueada." }
+{ "status": "blocked", "reason": "DECEASED", "error": "CPF pertence a um titular falecido — geração de documento bloqueada.", "message": "CPF pertence a um titular falecido — geração de documento bloqueada." }
 ```
 
 `reason` é `"DECEASED"`, `"PEP"` ou `"CPF_IRREGULAR"` (esse último com a situação
 cadastral real da Legitimuz na mensagem, ex.: `"...regular na Receita Federal
-(Suspensa)..."`).
+(SUSPENSA)..."`). `error` e `message` trazem o mesmo texto — `error` existe pra
+clientes que só leem esse campo (o padrão dos demais erros da API) nunca ficarem
+sem o motivo. Os três `reason` são bloqueios de compliance e devem ser tratados
+da mesma forma: decisão final, sem nova tentativa. `CPF_IRREGULAR` sai como
+`400` (e não `403`) porque integradores costumam tratar `403` desconhecido como
+"fornecedor sem crédito, tentar de novo" — e um CPF suspenso na Receita não muda
+tentando de novo. Um `403` que NÃO tenha
+`status: "blocked"` (ex.: `{"error":"Didit respondeu HTTP 403","details":...}`)
+é falha do fornecedor (crédito/plano da Didit), aí sim cabe tentar de novo.
 
 ---
 
@@ -505,6 +513,16 @@ abaixo pra entender o efeito disso no documento/selfie que vêm em seguida.
   "error": "CPF_NAO_CONSULTADO",
   "message": "Consulte o CPF antes: GET /api/cpf, /api/legitimuz ou /api/consulta — e depois chame /api/sessao com o mesmo cpf."
 }
+```
+
+**Bloqueado por compliance (`403` óbito/PEP, `400` situação cadastral irregular)**:
+mesmo corpo e mesma regra de `GET /api/cpf` (ver [Bloqueado por compliance](#bloqueado-por-compliance)).
+A sessão de e-mail **não é criada** — o CPF que seria barrado em `POST /api/verificacao`
+é barrado aqui, antes de o titular receber qualquer e-mail. Decisão final: não
+adianta chamar de novo.
+
+```json
+{ "status": "blocked", "reason": "CPF_IRREGULAR", "error": "CPF não está com situação cadastral regular na Receita Federal (SUSPENSA) — geração de documento bloqueada.", "message": "..." }
 ```
 
 **Sucesso (`200`)**:
