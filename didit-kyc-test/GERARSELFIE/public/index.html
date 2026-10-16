@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Selfie a partir do rosto</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 16px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f3f4f6;
+      color: #111827;
+    }
+    main { max-width: 980px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    p.sub { margin: 0 0 20px; color: #6b7280; font-size: 14px; }
+    h2 { font-size: 16px; margin: 28px 0 12px; }
+    button {
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #fff;
+      background: #2563eb;
+      border: 0;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:disabled { background: #93c5fd; cursor: wait; }
+    #status { font-size: 14px; color: #6b7280; min-height: 20px; }
+    #status.erro { color: #b91c1c; }
+    .grade {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 16px;
+    }
+    figure {
+      margin: 0;
+      background: #fff;
+      border-radius: 8px;
+      padding: 8px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+    }
+    figure img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; display: block; border-radius: 4px; background: #e5e7eb; }
+    figcaption { margin-top: 8px; font-size: 12px; color: #4b5563; display: grid; gap: 8px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Selfie a partir do rosto</h1>
+    <p class="sub">Usa o rosto já gerado no documento e troca roupa, lugar e enquadramento por uma selfie de celular. Qualidade baixa, a mesma do gerador de rosto.</p>
+    <div id="status"></div>
+    <h2>Rostos gerados</h2>
+    <div id="rostos" class="grade"></div>
+    <h2>Selfies</h2>
+    <div id="selfies" class="grade"></div>
+  </main>
+  <script>
+    const status = document.getElementById("status");
+    const rostos = document.getElementById("rostos");
+    const selfies = document.getElementById("selfies");
+
+    function figura(url, legenda, botao) {
+      const el = document.createElement("figure");
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = legenda;
+      const cap = document.createElement("figcaption");
+      cap.textContent = legenda;
+      el.append(img, cap);
+      if (botao) cap.append(botao);
+      return el;
+    }
+
+    async function carregarRostos() {
+      const lista = await fetch("/api/rostos").then((r) => r.json());
+      rostos.replaceChildren();
+      if (!lista.length) {
+        rostos.textContent = "Nenhum rosto em docs/ ou rostos/.";
+        return;
+      }
+      for (const item of lista) {
+        const botao = document.createElement("button");
+        botao.type = "button";
+        botao.textContent = "Gerar selfie";
+        botao.addEventListener("click", () => gerar(item, botao));
+        rostos.append(figura(item.url, item.arquivo, botao));
+      }
+    }
+
+    async function carregarSelfies() {
+      const lista = await fetch("/api/selfies").then((r) => r.json());
+      selfies.replaceChildren();
+      for (const item of lista) selfies.append(figura(item.url, item.arquivo));
+    }
+
+    async function gerar(item, botao) {
+      botao.disabled = true;
+      status.className = "";
+      status.textContent = "Gerando selfie…";
+      try {
+        const resposta = await fetch("/api/selfie", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ origem: item.origem, arquivo: item.arquivo }),
+        });
+        const dados = await resposta.json();
+        if (!dados.sucesso) throw new Error(dados.erro);
+        selfies.prepend(figura(dados.url, `${dados.roupa} · ${dados.cenario}`));
+        status.textContent = "Pronta.";
+      } catch (erro) {
+        status.className = "erro";
+        status.textContent = erro.message;
+      } finally {
+        botao.disabled = false;
+      }
+    }
+
+    carregarRostos();
+    carregarSelfies();
+  </script>
+</body>
+</html>

@@ -21,6 +21,7 @@ import { importarParaNomad } from './src/services/nomadImport.js';
 import {
   gerarRosto, cadastroParaRosto, RostoValidationError, PASTA_ROSTOS,
 } from './src/services/rostoGenerator.js';
+import { gerarSelfieDeBuffer } from './GERARSELFIE/gerar.js';
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
@@ -960,9 +961,7 @@ app.post('/api/selfie', requireBearerToken, requireApiKey, upload.single('selfie
 
 
 // Fluxo completo numa chamada só: CPF entra, a Didit e o resumo completo saem.
-// Gera a foto 3x4 sintética (OpenAI) a partir de nascimento/sexo da consulta,
-// depois o documento e a selfie — sem upload. Pensado pra outro sistema integrar
-// direto (ver documentacao.md: CPF → sessão de email → geração do rosto → aqui).
+// Gera a foto 3x4 do documento e, a partir dela, a selfie da prova de vida.
 app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('foto'), async (req, res, next) => {
   try {
     const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '');
@@ -1003,19 +1002,30 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     // 2) Foto 3x4 sintética a partir de nascimento/sexo da consulta — sempre
     // gerada pelo servidor, não aceita mais `foto` enviada pelo cliente.
     let fotoBuffer;
-    let fotoMimetype;
-    let fotoOriginalname;
     try {
       const { nascimento, sexo } = cadastroParaRosto(nomadResult.data);
       const gerado = await gerarRosto({ nascimento, sexo });
       fotoBuffer = gerado.buffer;
-      fotoMimetype = 'image/jpeg';
-      fotoOriginalname = gerado.arquivo;
     } catch (error) {
       if (error instanceof RostoValidationError || error.status === 400) {
         return res.status(400).json({ sucesso: false, erro: error.message });
       }
       return res.status(500).json({ sucesso: false, erro: error.message });
+    }
+
+    // 2b) Selfie da prova de vida: a mesma foto 3x4 do documento, editada
+    // pra parecer selfie de celular. Se a edição falhar, manda o retrato do
+    // documento mesmo — o fluxo não para por causa da OpenAI.
+    let selfieBuffer;
+    let selfieArquivo;
+    try {
+      const selfie = await gerarSelfieDeBuffer(fotoBuffer);
+      selfieBuffer = selfie.buffer;
+      selfieArquivo = selfie.arquivo;
+    } catch (error) {
+      console.error('Falha ao editar selfie; usando foto do documento:', error.message);
+      selfieBuffer = fotoBuffer;
+      selfieArquivo = 'selfie-documento.jpg';
     }
 
     // 3) Gera o documento (CNH ou RG, decidido pelos dados do CPF) a partir da foto.
@@ -1037,14 +1047,14 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
       return res.status(docOutcome.httpStatus).json(resposta);
     }
 
-    // 4) Selfie — reaproveita a MESMA foto enviada (mesmo comportamento do fluxo no
-    // navegador: prova de vida + face search + face match contra o retrato extraído).
-    recordVerificationFile(cpfDigits, docOutcome.vendorData, 'selfie', fotoMimetype, fotoBuffer).catch((error) => {
+    // 4) Prova de vida — a selfie editada a partir da foto do documento,
+    // comparada com o retrato que a Didit extraiu do documento.
+    recordVerificationFile(cpfDigits, docOutcome.vendorData, 'selfie', 'image/jpeg', selfieBuffer).catch((error) => {
       console.error('Falha ao registrar arquivo (selfie):', error.message);
     });
     const selfieOutcome = await performSelfieVerification({
       cpfDigits, nome, vendorData: docOutcome.vendorData,
-      selfieBuffer: fotoBuffer, selfieMimetype: fotoMimetype, selfieOriginalname: fotoOriginalname,
+      selfieBuffer, selfieMimetype: 'image/jpeg', selfieOriginalname: selfieArquivo,
       portraitBuffer: docOutcome.portrait,
     });
 
