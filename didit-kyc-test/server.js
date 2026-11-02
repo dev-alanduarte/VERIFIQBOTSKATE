@@ -9,7 +9,7 @@ import {
   claimDocumentSlot, claimSelfieSlot,
   recordCpfConsulta, recordVerificationStep, recordVerificationFile,
   getLatestVerificationFile, getFullBundle, listApiTokens,
-  recordEmailVerificationAttempt, findVerifiedEmail, findRecentCpfConsulta,
+  recordQuestionnaireAttempt, findApprovedQuestionnaire, findRecentCpfConsulta,
 } from './src/db.js';
 import { lookupCpfNomadPay } from './src/services/nomadpay.js';
 import { lookupCpfFdx } from './src/services/fdx.js';
@@ -27,8 +27,10 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 const apiKey = process.env.DIDIT_API_KEY;
 const diditBase = 'https://verification.didit.me/v3';
-// workflow_id de um workflow no Console da Didit com "Email" + "Device & IP
-// Analysis" habilitados (os dois no MESMO workflow — uma sessão só cobre ambos).
+// workflow_id de um workflow no Console da Didit com "Questionnaire" + "Device &
+// IP Analysis" habilitados (os dois no MESMO workflow — uma sessão só cobre ambos).
+// Hoje: "QUESTIONARIO IP" (c06112c6-…), pergunta única "Deseja iniciar a criação
+// dessa conta filha?" SIM/NÃO.
 // Usado exclusivamente pela página de demo (public/), como primeira etapa do
 // ciclo — o /api/ip "clássico" (ip/risk/, chamado por /api/verificacao e pela
 // própria página de demo depois) continua existindo e funcionando igual.
@@ -39,10 +41,17 @@ const onboardingWorkflowId = process.env.DIDIT_IP_WORKFLOW_ID;
 const FACE_DUPLICATE_BLOCK_THRESHOLD = Number(process.env.FACE_DUPLICATE_BLOCK_THRESHOLD || 95);
 const FACE_DUPLICATE_REVIEW_THRESHOLD = Number(process.env.FACE_DUPLICATE_REVIEW_THRESHOLD || 90);
 
-// Validade do email já confirmado (sessão hospedada, GET /api/sessao/:id com
-// "Approved") — esse é o prazo que /api/ip e /api/verificacao aceitam sem exigir
-// nova verificação.
-const EMAIL_VERIFICATION_MAX_AGE_MINUTES = Number(process.env.EMAIL_VERIFICATION_MAX_AGE_MINUTES || 30);
+// Validade do questionário já respondido com SIM (sessão hospedada, GET
+// /api/sessao/:id com "Approved") — esse é o prazo que /api/ip e /api/verificacao
+// aceitam sem exigir nova sessão. Aceita o nome antigo da variável por compatibilidade.
+const QUESTIONARIO_MAX_AGE_MINUTES = Number(
+  process.env.QUESTIONARIO_MAX_AGE_MINUTES || process.env.EMAIL_VERIFICATION_MAX_AGE_MINUTES || 30,
+);
+// value da opção "SIM" no questionário (a decisão da Didit devolve só o value e
+// o rótulo em inglês, "Option 1" — o rótulo pt-BR não vem).
+const QUESTIONARIO_RESPOSTA_SIM = process.env.QUESTIONARIO_RESPOSTA_SIM || 'value_1';
+// Idioma da tela hospedada da Didit (prefixo na URL devolvida por POST /api/sessao).
+const DIDIT_SESSION_LANGUAGE = process.env.DIDIT_SESSION_LANGUAGE || 'pt-BR';
 // Janela de validade da consulta de CPF exigida antes de POST /api/sessao — sem
 // isso o nome não existe ainda quando a sessão é criada na Didit.
 const CPF_CONSULTA_MAX_AGE_MINUTES = Number(process.env.CPF_CONSULTA_MAX_AGE_MINUTES || 30);
@@ -357,7 +366,7 @@ async function performDocumentVerification({ cpfDigits, nome, front, back, ident
   // Documento só pode ser usado UMA vez por lote — exige que POST /api/sessao já
   // tenha aberto o lote (senão nem existe o que usar) e trava reenvio no mesmo
   // lote (só um POST /api/sessao novo libera de novo). É isso que garante o
-  // "exatamente 4 sessões por lote" (email + documento + liveness + face match),
+  // "exatamente 4 sessões por lote" (questionário + documento + liveness + face match),
   // em vez de acumular reenvios soltos no mesmo vendor_data.
   let batch = 1;
   if (cpfDigits) {
@@ -772,34 +781,28 @@ app.get('/api/arquivos/:cpf/:kind', requireBearerToken, async (req, res, next) =
 // console da Didit. Cada uma é uma requisição HTTP separada; quem integra decide
 // a ordem e o ritmo (ip → document → selfie). Ver /api/verificacao pro fluxo
 // completo numa chamada só.
+function questionarioPendenteBody() {
+  const message = 'Responda o questionário antes: POST /api/sessao (pega a URL, abra num navegador, responda SIM) e depois GET /api/sessao/:sessionId.';
+  return { status: 'blocked', reason: 'QUESTIONARIO_NAO_RESPONDIDO', error: message, message };
+}
+
 app.post('/api/ip', requireBearerToken, requireApiKey, async (req, res, next) => {
   try {
     const nome = String(req.body.nome || '').trim() || undefined;
     const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '') || undefined;
     if (!cpfDigits) return res.status(400).json({ error: 'CPF é obrigatório.' });
 
-    // Mesmo gate de e-mail do /api/verificacao — é aqui que o fluxo em etapas (usado
-    // pela página de demo) faz a primeira chamada de verdade à Didit, então é aqui
-    // que faz sentido barrar sem e-mail confirmado, sem precisar mudar performIpCheck
-    // (que também é usado por /api/verificacao, que já se auto-protege antes de chegar aqui).
-    const email = String(req.body.email || '').trim().toLowerCase();
-    if (!email) return res.status(400).json({ error: 'Email é obrigatório.' });
-    const verifiedEmail = await findVerifiedEmail(email, EMAIL_VERIFICATION_MAX_AGE_MINUTES);
-    if (!verifiedEmail) {
-      return res.status(403).json({
-        status: 'blocked',
-        reason: 'EMAIL_NAO_VERIFICADO',
-        error: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
-        message: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
-      });
-    }
+    // Mesmo gate de questionário do /api/verificacao — performIpCheck também é
+    // usado por /api/verificacao, que já se auto-protege antes de chegar aqui.
+    const questionario = await findApprovedQuestionnaire(cpfDigits, QUESTIONARIO_MAX_AGE_MINUTES);
+    if (!questionario) return res.status(403).json(questionarioPendenteBody());
 
     const outcome = await performIpCheck(req, { nome, cpfDigits });
     res.status(outcome.httpStatus).json(outcome.body);
   } catch (error) { next(error); }
 });
 
-// ---- Sessão hospedada única (Email + Device & IP Analysis no mesmo workflow) ----
+// ---- Sessão hospedada única (Questionnaire + Device & IP Analysis no mesmo workflow) ----
 // Usada SÓ pela página de demo (public/), que roda num navegador de verdade — não
 // existe atalho servidor-a-servidor pra nenhum dos dois módulos (confirmado na doc
 // da Didit: ambos são "session-only", só o SDK rodando no navegador da pessoa
@@ -809,7 +812,7 @@ app.post('/api/ip', requireBearerToken, requireApiKey, async (req, res, next) =>
 // nova a cada cancelamento/retry, então não dobra de novo por aí.
 // Exige CPF consultado antes (ver findRecentCpfConsulta) — é isso que garante que
 // TODO mundo que consumir a API (não só a página de demo) segue exatamente o
-// mesmo ciclo CPF → Email (tela hospedada, "Secured by Didit") → Foto → Enviar,
+// mesmo ciclo CPF → Questionário (tela hospedada, "Secured by Didit") → Foto → Enviar,
 // com o nome sempre etiquetado certo no dashboard da Didit desde essa etapa.
 app.post('/api/sessao', requireBearerToken, requireApiKey, async (req, res, next) => {
   try {
@@ -829,11 +832,11 @@ app.post('/api/sessao', requireBearerToken, requireApiKey, async (req, res, next
         message: 'Consulte o CPF antes: GET /api/cpf, /api/legitimuz ou /api/consulta — e depois chame /api/sessao com o mesmo cpf.',
       });
     }
-    // Gate de compliance ANTES de abrir a sessão de e-mail (mesmo gate de
+    // Gate de compliance ANTES de abrir a sessão hospedada (mesmo gate de
     // /api/cpf e /api/verificacao). Sem isso, um CPF que vai ser barrado lá na
     // frente (óbito/PEP/situação cadastral irregular, conforme BLOCK_*) ainda
-    // recebia a tela de confirmação de e-mail, confirmava, e só então tomava o
-    // bloqueio — e quem integra reabria sessão nova, num loop de e-mail sem saída
+    // recebia a tela da Didit, respondia, e só então tomava o
+    // bloqueio — e quem integra reabria sessão nova, num loop sem saída
     // (CPF com situação SUSPENSA em 15/10/2026). Reaproveita a consulta Legitimuz
     // já gravada pelo passo anterior; só consulta de novo se não houver uma.
     const compliance = await evaluateCpfCompliance(cpfDigits, {
@@ -854,7 +857,7 @@ app.post('/api/sessao', requireBearerToken, requireApiKey, async (req, res, next
       (legitimuzConsulta?.found && legitimuzConsulta.data?.basic_data?.name) ||
       undefined;
     // Aqui é o "início do processo" pro usuário (CPF já consultado, abrindo a
-    // verificação de email) — SEMPRE avança pro próximo lote/vendor_data (sufixo
+    // sessão hospedada) — SEMPRE avança pro próximo lote/vendor_data (sufixo
     // "-N", ver buildVendorData), mesmo que o anterior não tenha sido usado até o
     // fim. performDocumentVerification/performSelfieVerification dessa mesma
     // tentativa só LEEM esse lote (getCurrentDiditBatch), não criam um novo.
@@ -871,15 +874,20 @@ app.post('/api/sessao', requireBearerToken, requireApiKey, async (req, res, next
       }),
     });
     const session = await parseDiditResponse(response);
-    res.json({ sessionId: session.session_id, url: session.url });
+    // Sem prefixo de idioma a tela hospedada abre em inglês; /pt-BR/ força português.
+    const url = String(session.url || '').replace(
+      /^(https:\/\/verify\.didit\.me)\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?session\//,
+      `$1/${DIDIT_SESSION_LANGUAGE}/session/`,
+    );
+    res.json({ sessionId: session.session_id, url });
   } catch (error) { next(error); }
 });
 
-// Chamado (pela página de demo, depois do SDK fechar com didit:completed, OU por
-// qualquer outro sistema fazendo polling) pra buscar a decisão da sessão e tirar
-// dela os dois resultados: email_verifications[] (grava em email_verifications,
-// a mesma tabela/gate que /api/verificacao consulta) e ip_analyses[] (só
-// devolvido pra auditoria/exibição; não tem gate próprio).
+// Chamado (pela página de demo, depois da pessoa responder na aba da Didit, OU
+// por qualquer outro sistema fazendo polling) pra buscar a decisão da sessão e
+// tirar dela os dois resultados: questionnaire_responses[] (grava em
+// questionnaire_verifications, a mesma tabela/gate que /api/verificacao consulta)
+// e ip_analyses[] (só devolvido pra auditoria/exibição; não tem gate próprio).
 app.get('/api/sessao/:sessionId', requireBearerToken, requireApiKey, async (req, res, next) => {
   try {
     const response = await fetch(`${diditBase}/session/${req.params.sessionId}/decision/`, {
@@ -888,21 +896,24 @@ app.get('/api/sessao/:sessionId', requireBearerToken, requireApiKey, async (req,
     const decision = await parseDiditResponse(response);
 
     const ipAnalysis = (decision.ip_analyses || [])[0] || null;
-    const emailVerification = (decision.email_verifications || [])[0] || null;
-    const email = emailVerification?.email ? String(emailVerification.email).toLowerCase() : null;
-    const emailStatus = emailVerification?.status || null;
+    const questionnaire = (decision.questionnaire_responses || [])[0] || null;
+    const questionarioStatus = questionnaire?.status || null;
+    const answer = (questionnaire?.sections || [])
+      .flatMap((section) => section.items || [])
+      .find((item) => item.element_type === 'SINGLE_CHOICE' && item.answer)?.answer?.value || null;
+    const resposta = answer ? (answer === QUESTIONARIO_RESPOSTA_SIM ? 'SIM' : 'NAO') : null;
+    const aprovado = questionarioStatus === 'Approved' && resposta === 'SIM';
 
-    // Sem CPF nesse ponto do fluxo (a sessão roda antes de "CPF e foto") — só dá
-    // pra gravar em email_verifications, que aceita cpf_digits nulo de propósito.
-    // O ip_analysis não tem onde persistir sem CPF; volta só na resposta mesmo,
-    // pra debug/exibição na página — quem decide o fluxo é o /api/ip normal.
-    if (email) {
-      recordEmailVerificationAttempt(null, email, req.params.sessionId, emailStatus, decision, emailStatus === 'Approved').catch((error) => {
-        console.error('Falha ao registrar confirmação de email (sessão hospedada):', error.message);
+    // O CPF vem do vendor_data que o próprio POST /api/sessao montou — é ele que
+    // amarra a resposta ao CPF que o gate vai checar depois.
+    const cpfDigits = vendorDataCpf(decision.vendor_data);
+    if (cpfDigits && questionnaire) {
+      recordQuestionnaireAttempt(cpfDigits, req.params.sessionId, questionarioStatus, answer, decision, aprovado).catch((error) => {
+        console.error('Falha ao registrar questionário (sessão hospedada):', error.message);
       });
     }
 
-    res.json({ status: decision.status, email, emailStatus, ipAnalysis });
+    res.json({ status: decision.status, questionarioStatus, resposta, aprovado, ipAnalysis });
   } catch (error) { next(error); }
 });
 
@@ -967,20 +978,11 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     const cpfDigits = String(req.body.cpf || '').replace(/\D/g, '');
     if (cpfDigits.length !== 11) return res.status(400).json({ error: 'CPF inválido.' });
 
-    // 0) Gate de e-mail — precisa ter passado pela sessão hospedada (POST /api/sessao
-    // + GET /api/sessao/:id) antes, pra esse mesmo email, há no máximo
-    // EMAIL_VERIFICATION_MAX_AGE_MINUTES.
-    const email = String(req.body.email || '').trim().toLowerCase();
-    if (!email) return res.status(400).json({ error: 'Email é obrigatório.' });
-    const verifiedEmail = await findVerifiedEmail(email, EMAIL_VERIFICATION_MAX_AGE_MINUTES);
-    if (!verifiedEmail) {
-      return res.status(403).json({
-        status: 'blocked',
-        reason: 'EMAIL_NAO_VERIFICADO',
-        error: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
-        message: 'Confirme o email antes: POST /api/sessao (pega a URL, abra num navegador) e depois GET /api/sessao/:sessionId.',
-      });
-    }
+    // 0) Gate de questionário — precisa ter passado pela sessão hospedada (POST
+    // /api/sessao + GET /api/sessao/:id) com resposta SIM, pra esse mesmo CPF, há no
+    // máximo QUESTIONARIO_MAX_AGE_MINUTES.
+    const questionario = await findApprovedQuestionnaire(cpfDigits, QUESTIONARIO_MAX_AGE_MINUTES);
+    if (!questionario) return res.status(403).json(questionarioPendenteBody());
 
     // 1) Consulta o CPF.
     const { nomadResult, legitimuzResult: fallbackLegitimuzResult } = await resolveCpfData(cpfDigits);
@@ -1035,7 +1037,7 @@ app.post('/api/verificacao', requireBearerToken, requireApiKey, upload.single('f
     const tipo = documentType === 'rg' ? 'RG' : 'CNH';
 
     // 3) Documento gerado → Didit. (Checagem de IP via ip/risk/ removida do ciclo —
-    // a Device & IP Analysis já vem coberta pela sessão hospedada de email.)
+    // a Device & IP Analysis já vem coberta pela sessão hospedada do questionário.)
     // performDocumentVerification lê o lote atual do CPF (aberto pelo /api/sessao
     // do início do processo) — a selfie abaixo reaproveita docOutcome.vendorData,
     // não recalcula um novo.

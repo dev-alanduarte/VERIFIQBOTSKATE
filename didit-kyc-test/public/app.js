@@ -58,25 +58,25 @@ function showRosto(rosto) {
   wrap.style.display = "";
 }
 
-// Preenchido pela etapa 1 (CPF) e reaproveitado pelas etapas seguintes — email
+// Preenchido pela etapa 1 (CPF) e reaproveitado pelas etapas seguintes — questionário
 // (pro vendor_data/metadata da sessão sair com o nome, em vez de aparecer
 // "N/A"/Desconhecido no dashboard da Didit) e foto (pra gerar o documento sem
 // precisar consultar o CPF de novo).
 let pendingCpf = null;
-// Preenchido pela etapa 2 (email) e reaproveitado no /api/ip mais adiante, que
-// exige um email "Approved" recente.
-let verifiedEmail = null;
+// Preenchido pela etapa 2 (questionário respondido com SIM) — libera a etapa do
+// documento.
+let questionarioAprovado = false;
 
 // Sem isso, um simples F5 (ex.: depois de atualizar o app.js) apaga pendingCpf e
-// verifiedEmail da memória — e como abrir a verificação de email cria uma sessão
-// PAGA na Didit, isso fazia recomeçar do zero (nova sessão de email) mesmo sendo o
+// questionarioAprovado da memória — e como abrir o questionário cria uma sessão
+// PAGA na Didit, isso fazia recomeçar do zero (nova sessão) mesmo sendo o
 // MESMO CPF já verificado minutos antes. Guardando os dois no localStorage, um
 // refresh reaproveita a verificação ainda válida em vez de forçar outra sessão.
 const PENDING_STORAGE_KEY = "didit_pending_verification";
 
 function savePending() {
   try {
-    localStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify({ pendingCpf, verifiedEmail }));
+    localStorage.setItem(PENDING_STORAGE_KEY, JSON.stringify({ pendingCpf, questionarioAprovado }));
   } catch {
     // localStorage indisponível — sem cache, cada refresh recomeça do zero; não é
     // motivo pra quebrar o fluxo.
@@ -90,12 +90,12 @@ function restorePending() {
     if (!stored?.pendingCpf) return;
 
     pendingCpf = stored.pendingCpf;
-    verifiedEmail = stored.verifiedEmail || null;
+    questionarioAprovado = stored.questionarioAprovado === true;
     $("cpf").value = formatCpf(pendingCpf.cpfDigits);
     show("cpf-result", { nome: pendingCpf.nome || "(não encontrado nos dados)" });
-    unlock("email-step");
-    if (verifiedEmail) {
-      show("email-result", `✅ Email confirmado: ${verifiedEmail}`);
+    unlock("questionario-step");
+    if (questionarioAprovado) {
+      show("questionario-result", "✅ Questionário respondido: SIM");
       showRosto(pendingCpf.rosto);
       if (pendingCpf.rosto?.url) unlock("document-step");
     } else if (loadStoredSession()?.sessionId) {
@@ -103,8 +103,8 @@ function restorePending() {
       // confirmar direto, em vez de fazer clicar em "Abrir verificação" nada à toa
       // (isso reabriria a MESMA sessão salva, não criaria uma nova, mas evita a aba
       // extra).
-      show("email-result", 'Verificação pendente de antes do reload. Se já completou, clique em "Já verifiquei — confirmar".');
-      $("email-confirm-button").style.display = "";
+      show("questionario-result", 'Questionário pendente de antes do reload. Se já respondeu, clique em "Já respondi — confirmar".');
+      $("questionario-confirm-button").style.display = "";
     }
   } catch {
     /* idem */
@@ -112,7 +112,7 @@ function restorePending() {
 }
 function clearPending() {
   pendingCpf = null;
-  verifiedEmail = null;
+  questionarioAprovado = false;
   showRosto(null);
   try {
     localStorage.removeItem(PENDING_STORAGE_KEY);
@@ -129,7 +129,7 @@ $("cpf-form").addEventListener("submit", async (event) => {
   button.disabled = true;
   show("cpf-result", "Consultando CPF…");
   clearPending();
-  $("email-step").classList.add("locked");
+  $("questionario-step").classList.add("locked");
   $("document-step").classList.add("locked");
   $("send-step").classList.add("locked");
   showRosto(null);
@@ -144,7 +144,7 @@ $("cpf-form").addEventListener("submit", async (event) => {
     pendingCpf = { cpfDigits, apiData, nome };
     savePending();
     show("cpf-result", { nome: nome || "(não encontrado nos dados)" });
-    unlock("email-step");
+    unlock("questionario-step");
   } catch (error) {
     show("cpf-result", error.data?.erro || error.data?.message || error.message, false);
   } finally {
@@ -152,10 +152,10 @@ $("cpf-form").addEventListener("submit", async (event) => {
   }
 });
 
-// A sessão hospedada (Email + Device & IP Analysis no mesmo workflow, ver server.js)
+// A sessão hospedada (Questionnaire + Device & IP Analysis no mesmo workflow, ver server.js)
 // custa por chamada — sem esse cache, cada vez que a pessoa sai da tela da Didit
-// sem terminar (fecha o modal, dá refresh, cai a conexão) e clica em "Verificar
-// email" de novo, criaríamos e cobraríamos uma sessão nova do zero. Guardando o
+// sem terminar (fecha o modal, dá refresh, cai a conexão) e clica em "Abrir
+// questionário" de novo, criaríamos e cobraríamos uma sessão nova do zero. Guardando o
 // {sessionId, url} no localStorage, o mesmo clique reabre a MESMA sessão pendente
 // em vez de criar outra — só cria uma nova se não houver nenhuma guardada, ou se a
 // guardada já tiver expirado do lado da Didit.
@@ -200,23 +200,23 @@ async function getOrCreateSession(cpfDigits, nome) {
 // Em vez do modal embutido do SDK da Didit, abre a sessão hospedada numa aba nova
 // (algumas verificações — câmera, etc. — não funcionam bem dentro do iframe do
 // modal em localhost). Sem callback de conclusão de uma aba separada, quem confirma
-// que terminou é a pessoa mesmo, clicando em "Já verifiquei" — que aí sim consulta
+// que terminou é a pessoa mesmo, clicando em "Já respondi" — que aí sim consulta
 // o status real da sessão em GET /api/sessao/:id.
-$("email-form").addEventListener("submit", async (event) => {
+$("questionario-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const button = event.submitter;
   button.disabled = true;
-  show("email-result", "Abrindo verificação em nova aba…");
+  show("questionario-result", "Abrindo questionário em nova aba…");
   try {
     if (!pendingCpf) throw new Error("Consulte o CPF (etapa 1) antes.");
     const { cpfDigits, nome } = pendingCpf;
 
     const session = await getOrCreateSession(cpfDigits, nome);
     window.open(session.url, "_blank", "noopener");
-    show("email-result", 'Complete a verificação na aba que abriu e depois clique em "Já verifiquei — confirmar".');
-    $("email-confirm-button").style.display = "";
+    show("questionario-result", 'Responda o questionário na aba que abriu e depois clique em "Já respondi — confirmar".');
+    $("questionario-confirm-button").style.display = "";
   } catch (error) {
-    show("email-result", error.message, false);
+    show("questionario-result", error.message, false);
   } finally {
     button.disabled = false;
   }
@@ -239,36 +239,39 @@ async function gerarRostoDoCadastro() {
   showRosto(rosto);
   return rosto;
 }
-$("email-confirm-button").addEventListener("click", async (event) => {
+$("questionario-confirm-button").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
-  show("email-result", "Confirmando…");
+  show("questionario-result", "Confirmando…");
   try {
     const stored = loadStoredSession();
-    if (!stored?.sessionId) throw new Error('Nenhuma verificação pendente. Clique em "Abrir verificação" antes.');
+    if (!stored?.sessionId) throw new Error('Nenhum questionário pendente. Clique em "Abrir questionário" antes.');
 
     const result = await request(`/api/sessao/${stored.sessionId}`);
-    if (result.emailStatus !== "Approved") {
+    if (!result.questionarioStatus || result.questionarioStatus === "Not Started" || result.questionarioStatus === "In Progress") {
+      throw new Error(`Questionário ainda não respondido (status ${result.questionarioStatus || "pendente"}).`);
+    }
+    if (!result.aprovado) {
       clearStoredSession();
-      throw new Error(`Email com status ${result.emailStatus}.`);
+      throw new Error(`Questionário com status ${result.questionarioStatus}, resposta ${result.resposta || "nenhuma"}.`);
     }
 
-    verifiedEmail = result.email;
+    questionarioAprovado = true;
     savePending();
-    show("email-result", `✅ Email confirmado: ${result.email}. Gerando foto 3x4…`);
+    show("questionario-result", "✅ Questionário respondido: SIM. Gerando foto 3x4…");
 
     const rosto = pendingCpf.rosto?.url ? pendingCpf.rosto : await gerarRostoDoCadastro();
     // Só descarta a sessão da Didit depois da foto — se a OpenAI falhar, o mesmo
-    // clique em "Já verifiquei" tenta de novo sem criar outra sessão paga.
+    // clique em "Já respondi" tenta de novo sem criar outra sessão paga.
     clearStoredSession();
-    $("email-confirm-button").style.display = "none";
-    show("email-result", {
-      email: result.email,
+    $("questionario-confirm-button").style.display = "none";
+    show("questionario-result", {
+      resposta: result.resposta,
       caracteristicas: rosto.caracteristicas,
     });
     unlock("document-step");
   } catch (error) {
-    show("email-result", error.data?.erro || error.data?.message || error.message, false);
+    show("questionario-result", error.data?.erro || error.data?.message || error.message, false);
   } finally {
     button.disabled = false;
   }
@@ -294,7 +297,7 @@ $("document-form").addEventListener("submit", async (event) => {
 
   try {
     if (!pendingCpf) throw new Error("Consulte o CPF (etapa 1) antes.");
-    if (!verifiedEmail) throw new Error("Confirme o email (etapa 2) antes de gerar o documento.");
+    if (!questionarioAprovado) throw new Error("Responda o questionário (etapa 2) antes de gerar o documento.");
     if (!pendingCpf.rosto?.url) throw new Error("A foto 3x4 ainda não foi gerada.");
     const { cpfDigits, apiData, rosto } = pendingCpf;
 
@@ -339,7 +342,7 @@ $("send-button").addEventListener("click", async (event) => {
     const { cpfDigits, fotoBlob, frenteBlob, versoBlob, formData } = pendingDocumento;
 
     // 1) Documento (checagem de IP via ip/risk/ removida do ciclo — a Device & IP
-    // Analysis já vem coberta pela sessão hospedada de email, etapa 2).
+    // Analysis já vem coberta pela sessão hospedada do questionário, etapa 2).
     show("document-result", "Enviando documento…");
     const docForm = new FormData();
     docForm.append("front", frenteBlob, "frente.png");

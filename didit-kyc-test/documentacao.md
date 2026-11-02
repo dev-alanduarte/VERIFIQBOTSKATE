@@ -72,10 +72,11 @@ ciclo, nessa ordem — cada etapa é um pré-requisito da próxima:
 1. GET  /api/cpf?cpf=...        (ou /api/legitimuz, ou /api/consulta)
 2. POST /api/sessao   {cpf}     → cria a sessão hospedada, devolve {sessionId, url}
 3. abrir a `url` num navegador  → tela oficial da Didit (QR code, "Secured by
-                                    Didit") — verificação de email + análise de
-                                    dispositivo/IP, tudo nessa mesma sessão
-4. GET  /api/sessao/:sessionId  → confere se aprovou
-5. POST /api/verificacao {cpf, email}   → gera a foto 3x4 sintética (OpenAI), o
+                                    Didit") — questionário "Deseja iniciar a
+                                    criação dessa conta filha?" (SIM/NÃO) +
+                                    análise de dispositivo/IP, tudo nessa mesma sessão
+4. GET  /api/sessao/:sessionId  → confere se aprovou (status Approved + resposta SIM)
+5. POST /api/verificacao {cpf}  → gera a foto 3x4 sintética (OpenAI), o
    documento (CNH/RG) com ela, e roda o resto (Didit) — tudo numa chamada só
 ```
 
@@ -83,7 +84,8 @@ O passo 1 é obrigatório antes do passo 2 (senão `/api/sessao` bloqueia com
 `428`) — é dali que sai o nome usado no `vendor_data`/`metadata` da sessão, pra
 não aparecer "N/A"/Desconhecido no dashboard da Didit. O passo 2 é obrigatório
 antes do passo 5 (senão `/api/verificacao` e `/api/ip` bloqueiam com `403
-EMAIL_NAO_VERIFICADO`).
+QUESTIONARIO_NAO_RESPONDIDO`). O gate é **por CPF**: a resposta fica amarrada ao
+CPF do `vendor_data` da sessão aberta no passo 2.
 
 `POST /api/gerar-rosto` **não faz parte desse ciclo** — é um endpoint à parte,
 pra quem quer só a foto sintética isolada (ex.: a página de demo usa ele pra
@@ -101,7 +103,7 @@ etapas 1/2/4 do ciclo acima (consultar o CPF, gerar o documento CNH/RG, verifica
 o documento e a selfie na Didit) numa única requisição — sem depender de nenhuma
 página, canvas ou JavaScript de navegador. A imagem do documento é gerada no
 próprio servidor (Node + `canvas`), a partir dos dados da NomadPay. **Precisa que
-os passos 1 a 4 do ciclo (CPF consultado + sessão de email aprovada) já tenham
+os passos 1 a 4 do ciclo (CPF consultado + questionário respondido com SIM) já tenham
 acontecido antes** — ver [Visão geral do ciclo](#visão-geral-do-ciclo).
 
 `multipart/form-data`:
@@ -109,17 +111,20 @@ acontecido antes** — ver [Visão geral do ciclo](#visão-geral-do-ciclo).
 | Campo | Obrigatório | Descrição |
 |---|---|---|
 | `cpf` | Sim | 11 dígitos (com ou sem máscara). Precisa ser o mesmo já consultado no passo 1. |
-| `email` | Sim | O mesmo email aprovado no passo 4 (`GET /api/sessao/:sessionId`), há no máximo `EMAIL_VERIFICATION_MAX_AGE_MINUTES` (padrão 30 min). |
+
+Não existe mais campo `email` — se vier, é ignorado. O que libera a chamada é o
+questionário respondido com SIM no passo 4 pra esse mesmo CPF, há no máximo
+`QUESTIONARIO_MAX_AGE_MINUTES` (padrão 30 min).
 
 Não existe mais campo de foto — a 3x4 sintética (OpenAI) é **sempre** gerada pelo
 servidor a partir de `NASC`/`SEXO` da consulta, usada no documento e na selfie.
 Enviar um arquivo em `foto` não tem efeito nenhum, é ignorado.
 
 Por dentro, roda nessa ordem — qualquer bloqueio nas etapas anteriores interrompe
-sem chegar nas próximas (não gera documento se o email não estiver confirmado,
+sem chegar nas próximas (não gera documento se o questionário não estiver respondido,
 não gasta chamada de documento se o CPF já estiver bloqueado, etc.):
 
-1. Gate de email — `403 EMAIL_NAO_VERIFICADO` se não achar um `GET /api/sessao/:id` "Approved" recente pra esse email.
+1. Gate de questionário — `403 QUESTIONARIO_NAO_RESPONDIDO` se não achar um `GET /api/sessao/:id` "Approved" com resposta SIM recente pra esse CPF.
 2. Consulta NomadPay + gate de compliance (mesmo de `GET /api/cpf`, ver abaixo) — `403` se PEP, óbito ou situação cadastral irregular.
 3. Gera a foto 3x4 sintética (sempre, via OpenAI) e o documento (CNH ou RG) a partir dela.
 4. `id-verification/` na Didit com o documento gerado.
@@ -217,9 +222,9 @@ Regras de cada campo da ficha:
 Cada etapa pode parar o fluxo com seu próprio status — todas incluem `tipo`/`nome`
 quando já foram calculados (a partir da 3ª etapa em diante):
 
-- Email ainda não confirmado → `403 {"status":"blocked","reason":"EMAIL_NAO_VERIFICADO",...}` (ver [Visão geral do ciclo](#visão-geral-do-ciclo)).
+- Questionário ainda não respondido com SIM → `403 {"status":"blocked","reason":"QUESTIONARIO_NAO_RESPONDIDO",...}` (ver [Visão geral do ciclo](#visão-geral-do-ciclo)).
 - CPF não encontrado → `404` (mesmo formato de `GET /api/cpf`).
-- CPF bloqueado por PEP/óbito (conforme `BLOCK_*` no `.env` — por padrão só óbito) → `403 {"status":"blocked","reason":"DECEASED"|"PEP","error":...,"message":...}`. Situação cadastral irregular (`BLOCK_CPF_IRREGULAR=true`) → mesmo corpo com `reason: "CPF_IRREGULAR"`, mas **`400`** (ver [Bloqueado por compliance](#bloqueado-por-compliance)). **Todo `400`/`403` com `status: "blocked"` é definitivo para aquele CPF/e-mail: repetir a chamada (abrindo sessão de e-mail nova ou não) devolve o mesmo status.** Quem integra deve barrar o cadastro na hora e mostrar `error`, nunca tratar como erro técnico e reenfileirar — senão o usuário entra num loop de confirmação de e-mail sem saída.
+- CPF bloqueado por PEP/óbito (conforme `BLOCK_*` no `.env` — por padrão só óbito) → `403 {"status":"blocked","reason":"DECEASED"|"PEP","error":...,"message":...}`. Situação cadastral irregular (`BLOCK_CPF_IRREGULAR=true`) → mesmo corpo com `reason: "CPF_IRREGULAR"`, mas **`400`** (ver [Bloqueado por compliance](#bloqueado-por-compliance)). **Todo `400`/`403` de compliance (`DECEASED`/`PEP`/`CPF_IRREGULAR`) é definitivo para aquele CPF: repetir a chamada (abrindo sessão nova ou não) devolve o mesmo status.** Quem integra deve barrar o cadastro na hora e mostrar `error`, nunca tratar como erro técnico e reenfileirar — senão o usuário entra num loop de sessão sem saída. (`QUESTIONARIO_NAO_RESPONDIDO` é o único que se resolve: abrir `/api/sessao` e responder SIM.)
 - Rosto já usado num documento de outro CPF → `409` (mesmo de `POST /api/document`).
 - Prova de vida reprovada / revisão manual → `400`/`202` (mesmo de `POST /api/selfie`), com `resumoCompleto`.
 - Rosto duplicado na selfie (mesmo do mesmo CPF num lote anterior — ver [Lotes de sessão](#lotes-de-sessão-da-didit-vendor_data)) → `409` (mesmo de `POST /api/selfie`), sem `resumoCompleto`.
@@ -481,12 +486,12 @@ do outro fornecedor:
 
 ---
 
-## `POST /api/sessao` — cria a sessão de email (etapa 2 do ciclo)
+## `POST /api/sessao` — cria a sessão do questionário (etapa 2 do ciclo)
 
-Cria uma sessão hospedada na Didit (`POST /v3/session/`) num workflow com os
-módulos **Email** + **Device & IP Analysis** juntos — uma sessão só cobre os
-dois, com metade do custo de duas separadas. É **session-only**: o fingerprint de
-dispositivo e a confirmação do código de email só são coletados pelo SDK/página
+Cria uma sessão hospedada na Didit (`POST /v3/session/`) no workflow "QUESTIONARIO
+IP", com os módulos **Questionnaire** + **Device & IP Analysis** juntos — uma
+sessão só cobre os dois. É **session-only**: o fingerprint de dispositivo e a
+resposta do questionário só são coletados pelo SDK/página
 da própria Didit rodando num navegador de verdade — por isso a resposta devolve
 uma `url` pra **abrir num navegador** (redirecionamento, WebView, iframe — o que
 for mais conveniente pra sua integração), não pra chamar direto por trás.
@@ -517,8 +522,8 @@ abaixo pra entender o efeito disso no documento/selfie que vêm em seguida.
 
 **Bloqueado por compliance (`403` óbito/PEP, `400` situação cadastral irregular)**:
 mesmo corpo e mesma regra de `GET /api/cpf` (ver [Bloqueado por compliance](#bloqueado-por-compliance)).
-A sessão de e-mail **não é criada** — o CPF que seria barrado em `POST /api/verificacao`
-é barrado aqui, antes de o titular receber qualquer e-mail. Decisão final: não
+A sessão **não é criada** — o CPF que seria barrado em `POST /api/verificacao`
+é barrado aqui, antes de o titular abrir a tela da Didit. Decisão final: não
 adianta chamar de novo.
 
 ```json
@@ -535,25 +540,27 @@ adianta chamar de novo.
 ```
 
 Abra a `url` no navegador de quem está sendo verificado. A tela é a oficial da
-Didit ("Verifique a sua identidade", QR code, "Secured by Didit") — pede o email,
-manda um código, confere. Quando terminar, consulte o resultado:
+Didit ("Secured by Didit") — pergunta "Deseja iniciar a criação dessa conta
+filha?" (SIM/NÃO). Quando terminar, consulte o resultado:
 
 ## `GET /api/sessao/:sessionId` — confere o resultado (etapa 4 do ciclo)
 
 Busca a decisão da sessão criada em `POST /api/sessao` (`GET
 /v3/session/{sessionId}/decision/` na Didit) e devolve os dois resultados que ela
-cobre. A confirmação do email fica gravada em `email_verifications` — é essa
-gravação que `/api/verificacao` e `/api/ip` exigem pra seguir (ver [Visão geral
-do ciclo](#visão-geral-do-ciclo)). Chame em polling até `emailStatus` sair de
-`null`/pendente.
+cobre. A resposta do questionário fica gravada em `questionnaire_verifications`,
+pelo CPF do `vendor_data` da sessão — é essa gravação (status `Approved` +
+resposta SIM) que `/api/verificacao` e `/api/ip` exigem pra seguir (ver [Visão
+geral do ciclo](#visão-geral-do-ciclo)). Chame em polling até `questionarioStatus`
+sair de `null`/pendente.
 
 **Sucesso (`200`)**:
 
 ```json
 {
   "status": "Approved",
-  "email": "pessoa@exemplo.com",
-  "emailStatus": "Approved",
+  "questionarioStatus": "Approved",
+  "resposta": "SIM",
+  "aprovado": true,
   "ipAnalysis": {
     "status": "Approved",
     "ip_country": "Brazil",
@@ -566,10 +573,11 @@ do ciclo](#visão-geral-do-ciclo)). Chame em polling até `emailStatus` sair de
 }
 ```
 
-`email`/`emailStatus` vêm `null` se a pessoa ainda não passou pela etapa de email
-na tela (sessão ainda em andamento). `ipAnalysis` vem `null` se esse módulo ainda
-não rodou; ele é só informativo aqui — não tem gate próprio, quem decide o
-prosseguimento do ciclo é sempre o email.
+`questionarioStatus`/`resposta` vêm `null` se a pessoa ainda não respondeu
+(sessão ainda em andamento). `resposta: "NAO"` dá `aprovado: false` e não libera
+o ciclo — é preciso abrir outra sessão e responder SIM. `ipAnalysis` vem `null` se
+esse módulo ainda não rodou; ele é só informativo aqui — não tem gate próprio,
+quem decide o prosseguimento do ciclo é sempre o questionário.
 
 ---
 
@@ -582,7 +590,7 @@ lista infinita de sessões acumuladas do mesmo CPF, ele é dividido em **lotes**
 
 - O **lote 1** usa o `vendor_data` "normal", sem sufixo.
 - Cada `POST /api/sessao` novo pra esse CPF — ou seja, cada vez que o processo é
-  **reiniciado do zero** (CPF consultado de novo, verificação de email aberta de
+  **reiniciado do zero** (CPF consultado de novo, questionário aberto de
   novo) — avança pro próximo lote, e o `vendor_data` ganha um sufixo `-N`
   (`-2`, `-3`, `-4`...). Isso acontece **sempre**, incondicionalmente, não importa
   se o lote anterior chegou a ser usado até o fim ou não.
@@ -596,7 +604,7 @@ lista infinita de sessões acumuladas do mesmo CPF, ele é dividido em **lotes**
 ### Documento e selfie: exatamente uma vez por lote
 
 Pra garantir que cada lote acumule **exatamente as sessões de uma tentativa**
-(email + documento + até 2 da selfie — liveness e face match), documento e
+(questionário + documento + até 2 da selfie — liveness e face match), documento e
 selfie só podem ser usados **uma vez cada** por lote:
 
 - Chamar `POST /api/document` ou `POST /api/selfie` **sem nenhum `POST /api/sessao`
@@ -625,7 +633,7 @@ Ou seja: pra reenviar documento ou selfie, é preciso chamar `POST /api/sessao`
 de novo primeiro (abre um lote novo) — não dá pra ficar reenviando dentro do
 mesmo lote indefinidamente. Isso vale pra `POST /api/verificacao` também (ele
 chama `performDocumentVerification`/`performSelfieVerification` por baixo), mas
-na prática não deve travar ali: o gate de email já exige um `POST /api/sessao`
+na prática não deve travar ali: o gate de questionário já exige um `POST /api/sessao`
 recente antes, que já abre o lote.
 
 O que isso muda nas checagens de duplicidade:
@@ -651,12 +659,12 @@ de `/api/sessao`). Mantido só pra quem já integrava com ele ou quer essa
 checagem avulsa.
 
 ```json
-{ "nome": "RICKSON PEREIRA GOMES", "cpf": "38169095824", "email": "pessoa@exemplo.com" }
+{ "nome": "RICKSON PEREIRA GOMES", "cpf": "38169095824" }
 ```
 
-- `email` é **obrigatório** — precisa ter passado por `GET /api/sessao/:id`
-  "Approved" recente pra esse mesmo email (mesmo gate de `/api/verificacao`), senão
-  `403 EMAIL_NAO_VERIFICADO`.
+- Precisa ter passado por `GET /api/sessao/:id` com questionário "Approved" +
+  resposta SIM recente pra esse mesmo CPF (mesmo gate de `/api/verificacao`), senão
+  `403 QUESTIONARIO_NAO_RESPONDIDO`.
 - `nome` + `cpf` formam o `vendor_data` (`nome-slugificado-cpf`) — use o **mesmo par**
   em `/api/document` e `/api/selfie` pra ficar na mesma "conta".
 - Limite de `IP_CHECK_MAX_ATTEMPTS` (padrão 4) tentativas por CPF. Acima disso, `429`
@@ -857,7 +865,8 @@ automaticamente no boot (`initSchema()` em `src/db.js`):
 | `api_tokens` | `x-internal-key` fixa (removida) | Credenciais dos clientes da API — um Bearer token por cliente, com hash SHA-256, criação/revogação individual. |
 | `verification_steps` | não existia | Resultado bruto mais recente de `/api/ip`, `/api/document` e `/api/selfie` por CPF — é o que monta o `resumoCompleto` devolvido por `/api/selfie` e `/api/verificacao`. |
 | `verification_files` | nada (arquivos eram descartados) | Os arquivos em si (documento frente/verso, retrato extraído, selfie) — reobtidos via `GET /api/arquivos/:cpf/:kind`. |
-| `email_verifications` | não existia | Histórico de confirmação de email — gravado tanto por `GET /api/sessao/:sessionId` (sessão hospedada) quanto por qualquer outro caminho futuro. `/api/verificacao` e `/api/ip` consultam essa tabela **pelo email** (não pelo CPF) pra decidir se liberam o resto do ciclo. |
+| `questionnaire_verifications` | não existia | Respostas do questionário da sessão hospedada, gravadas por `GET /api/sessao/:sessionId` com o CPF do `vendor_data`. `/api/verificacao` e `/api/ip` consultam essa tabela **pelo CPF** pra decidir se liberam o resto do ciclo. |
+| `email_verifications` | não existia | Legado: histórico da antiga confirmação de email (antes do questionário). Ninguém grava nem consulta mais. |
 
 ### Subir com Docker
 
@@ -892,8 +901,10 @@ docker-compose down -v         # parar e apagar os dados do Postgres
 | `LEGITIMUZ_API_KEY` | Para `/api/legitimuz` e `/api/consulta` | Chave `x-api-key` da Legitimuz. |
 | `DATABASE_URL` | Sim | String de conexão do Postgres. |
 | `DEMO_API_TOKEN` | Pra página de demo funcionar | Token Bearer (criado com `token:create`) usado pela própria `public/index.html`. |
-| `DIDIT_IP_WORKFLOW_ID` | Para `POST /api/sessao` | `workflow_id` (Console da Didit) de um workflow com os módulos **Email** + **Device & IP Analysis** habilitados juntos. Sem isso, `POST /api/sessao` responde `500`. |
-| `EMAIL_VERIFICATION_MAX_AGE_MINUTES` | Não (padrão `30`) | Prazo que um email "Approved" em `GET /api/sessao/:id` continua valendo pra `/api/verificacao` e `/api/ip`. |
+| `DIDIT_IP_WORKFLOW_ID` | Para `POST /api/sessao` | `workflow_id` (Console da Didit) de um workflow com os módulos **Questionnaire** + **Device & IP Analysis** habilitados juntos (hoje `c06112c6-6fc8-4004-88da-94ed116841f7`, "QUESTIONARIO IP"). Sem isso, `POST /api/sessao` responde `500`. |
+| `QUESTIONARIO_MAX_AGE_MINUTES` | Não (padrão `30`) | Prazo que um questionário "Approved" com SIM em `GET /api/sessao/:id` continua valendo pra `/api/verificacao` e `/api/ip`. Aceita o nome antigo `EMAIL_VERIFICATION_MAX_AGE_MINUTES`. |
+| `DIDIT_SESSION_LANGUAGE` | Não (padrão `pt-BR`) | Idioma da tela hospedada: prefixo colocado na `url` devolvida por `POST /api/sessao`. |
+| `QUESTIONARIO_RESPOSTA_SIM` | Não (padrão `value_1`) | `value` da opção SIM no questionário da Didit (a decisão não traz o rótulo pt-BR). |
 | `CPF_CONSULTA_MAX_AGE_MINUTES` | Não (padrão `30`) | Prazo que uma consulta de CPF (`/api/cpf`, `/api/legitimuz` ou `/api/consulta`) continua valendo pra `POST /api/sessao` aceitar sem pedir a consulta de novo. |
 | `IMPORT_API_KEY` | `POST /import` e a importação automática no fim de `POST /api/verificacao` | Key da Nomad (`X-Api-Key` em `https://nomadpay.pro/importar`). Sem ela, o `/import` responde `500` e `importNomad` vem com `status: 500`. |
 | `OPENAI_API_KEY` (ou `API_KEY_OPENAI`) | Para `POST /api/gerar-rosto` e a foto automática em `POST /api/verificacao` | Chave da OpenAI (`gpt-image-2`). Sem ela, os dois falham (`500` com mensagem clara) — o servidor avisa no boot se estiver faltando. |

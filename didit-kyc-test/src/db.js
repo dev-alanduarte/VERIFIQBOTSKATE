@@ -36,6 +36,26 @@ ALTER TABLE didit_sessions ADD COLUMN IF NOT EXISTS batch INTEGER NOT NULL DEFAU
 ALTER TABLE didit_sessions ADD COLUMN IF NOT EXISTS document_used BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE didit_sessions ADD COLUMN IF NOT EXISTS selfie_used BOOLEAN NOT NULL DEFAULT false;
 
+-- Respostas do questionário da sessão hospedada (workflow "QUESTIONARIO IP":
+-- Questionnaire + Device & IP Analysis), gravadas por GET /api/sessao/:id.
+-- verified_at só é preenchido quando a sessão dá "Approved" E a resposta é SIM;
+-- é essa coluna que findApprovedQuestionnaire consulta PELO CPF (tirado do
+-- vendor_data da sessão) pra liberar /api/ip e /api/verificacao.
+CREATE TABLE IF NOT EXISTS questionnaire_verifications (
+  id SERIAL PRIMARY KEY,
+  cpf_digits TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  status TEXT,
+  answer TEXT,
+  verified_at TIMESTAMPTZ,
+  raw_response JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS questionnaire_verifications_lookup_idx
+  ON questionnaire_verifications (cpf_digits, verified_at DESC);
+
+-- Legado (antes do questionário): histórico de confirmação de e-mail. Ninguém
+-- grava nem consulta mais; a tabela fica só pelo histórico.
 -- Histórico de envios/checagens de código de e-mail — tanto do form custom
 -- (POST /v3/email/send|check, sabe o CPF desde o início) quanto da sessão
 -- hospedada da página de demo (roda ANTES de "CPF e foto", cpf_digits fica nulo
@@ -193,25 +213,22 @@ export function claimSelfieSlot(cpfDigits) {
   return claimSlot(cpfDigits, 'selfie_used');
 }
 
-export async function recordEmailVerificationAttempt(cpfDigits, email, requestId, status, rawResponse, verified = false) {
+export async function recordQuestionnaireAttempt(cpfDigits, sessionId, status, answer, rawResponse, verified = false) {
   await pool.query(
-    `INSERT INTO email_verifications (cpf_digits, email, request_id, status, verified_at, raw_response)
+    `INSERT INTO questionnaire_verifications (cpf_digits, session_id, status, answer, verified_at, raw_response)
      VALUES ($1, $2, $3, $4, $5, $6)`,
-    [cpfDigits, email, requestId, status, verified ? new Date() : null, rawResponse ? JSON.stringify(rawResponse) : null],
+    [cpfDigits, sessionId, status, answer, verified ? new Date() : null, rawResponse ? JSON.stringify(rawResponse) : null],
   );
 }
 
-// Usada por /api/ip e /api/verificacao pra saber se pode seguir sem repetir a
-// verificação: precisa de um "Approved" pra esse EMAIL (não checa CPF — na sessão
-// hospedada da página de demo o CPF ainda nem existe quando o email é confirmado),
-// feito há no máximo `maxAgeMinutes`.
-export async function findVerifiedEmail(email, maxAgeMinutes) {
+// Usada por /api/ip e /api/verificacao: precisa de um questionário "Approved" com
+// resposta SIM pra esse CPF, feito há no máximo `maxAgeMinutes`.
+export async function findApprovedQuestionnaire(cpfDigits, maxAgeMinutes) {
   const { rows } = await pool.query(
-    `SELECT verified_at FROM email_verifications
-     WHERE email = $1 AND status = 'Approved'
-       AND verified_at > now() - ($2 || ' minutes')::interval
+    `SELECT verified_at FROM questionnaire_verifications
+     WHERE cpf_digits = $1 AND verified_at > now() - ($2 || ' minutes')::interval
      ORDER BY verified_at DESC LIMIT 1`,
-    [email, maxAgeMinutes],
+    [cpfDigits, maxAgeMinutes],
   );
   return rows[0] || null;
 }
@@ -223,10 +240,9 @@ export async function recordCpfConsulta(cpfDigits, source, found, rawResponse) {
   );
 }
 
-// Usada por /api/email/enviar pra exigir "GET /api/cpf?cpf=..." antes: sem isso, o
-// nome da pessoa não existe ainda quando o código de e-mail é mandado, e a sessão
-// aparece sem nome no dashboard da Didit (mesmo problema que já resolvemos pra
-// sessão hospedada da página de demo).
+// Usada por POST /api/sessao pra exigir "GET /api/cpf?cpf=..." antes: sem isso, o
+// nome da pessoa não existe ainda quando a sessão hospedada é criada, e ela
+// aparece sem nome no dashboard da Didit.
 export async function findRecentCpfConsulta(cpfDigits, source, maxAgeMinutes) {
   const { rows } = await pool.query(
     `SELECT found, raw_response FROM cpf_consultas
