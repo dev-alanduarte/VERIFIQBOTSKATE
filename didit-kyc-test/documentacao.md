@@ -561,6 +561,7 @@ sair de `null`/pendente.
   "questionarioStatus": "Approved",
   "resposta": "SIM",
   "aprovado": true,
+  "motivo": null,
   "ipAnalysis": {
     "status": "Approved",
     "ip_country": "Brazil",
@@ -573,9 +574,19 @@ sair de `null`/pendente.
 }
 ```
 
-`questionarioStatus`/`resposta` vêm `null` se a pessoa ainda não respondeu
-(sessão ainda em andamento). `resposta: "NAO"` dá `aprovado: false` e não libera
-o ciclo — é preciso abrir outra sessão e responder SIM. `ipAnalysis` vem `null` se
+**O sinal pra seguir é `aprovado: true`** (Didit `Approved` + resposta SIM) —
+aí chame `POST /api/verificacao` com o `cpf`. Quando `aprovado` é `false`,
+`motivo` diz por quê:
+
+| `motivo` | Significa | O que fazer |
+|---|---|---|
+| `PENDENTE` | A pessoa ainda não terminou na tela da Didit. | Continuar o polling. |
+| `SEM_RESPOSTA` | A Didit concluiu, mas nenhuma opção foi marcada (acontece se a pergunta estiver como opcional no Console da Didit). | Parar o polling; abrir outro `POST /api/sessao`. |
+| `RESPONDEU_NAO` | A pessoa marcou NÃO. | Parar; o ciclo não segue. |
+| `NAO_APROVADO_DIDIT` | A Didit recusou a sessão (ex.: `Declined`). | Parar; abrir outro `POST /api/sessao` se fizer sentido. |
+
+A mesma resposta da mesma sessão só é gravada uma vez, então o polling pode ser
+frequente sem encher a tabela. `ipAnalysis` vem `null` se
 esse módulo ainda não rodou; ele é só informativo aqui — não tem gate próprio,
 quem decide o prosseguimento do ciclo é sempre o questionário.
 
@@ -628,6 +639,10 @@ selfie só podem ser usados **uma vez cada** por lote:
   ```
 
 - O mesmo vale pra `POST /api/selfie`, com `"error": "SELFIE_JA_ENVIADA_NESTE_LOTE"`.
+
+Se a chamada à Didit falhar sem processar nada (sem crédito, `5xx`, timeout), o
+uso do lote é devolvido — dá pra tentar de novo no mesmo lote depois que a
+Didit voltar. (Na selfie, só se a falha for na primeira chamada, a prova de vida.)
 
 Ou seja: pra reenviar documento ou selfie, é preciso chamar `POST /api/sessao`
 de novo primeiro (abre um lote novo) — não dá pra ficar reenviando dentro do

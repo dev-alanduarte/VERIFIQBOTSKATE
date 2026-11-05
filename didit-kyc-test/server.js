@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import {
   initSchema, registerIpAttempt, startNewDiditBatch, getCurrentDiditBatch,
-  claimDocumentSlot, claimSelfieSlot,
+  claimDocumentSlot, claimSelfieSlot, releaseDocumentSlot, releaseSelfieSlot,
   recordCpfConsulta, recordVerificationStep, recordVerificationFile,
   getLatestVerificationFile, getFullBundle, listApiTokens,
   recordQuestionnaireAttempt, findApprovedQuestionnaire, findRecentCpfConsulta,
@@ -415,10 +415,16 @@ async function performDocumentVerification({ cpfDigits, nome, front, back, ident
   form.append('vendor_data', vendorData);
   appendMetadata(form, nome);
 
-  const response = await fetch(`${diditBase}/id-verification/`, {
-    method: 'POST', headers: diditHeaders(), body: form,
-  });
-  const result = await parseDiditResponse(response);
+  let result;
+  try {
+    const response = await fetch(`${diditBase}/id-verification/`, {
+      method: 'POST', headers: diditHeaders(), body: form,
+    });
+    result = await parseDiditResponse(response);
+  } catch (error) {
+    if (cpfDigits) await releaseDocumentSlot(cpfDigits).catch(() => {});
+    throw error;
+  }
   const idVerification = result.id_verification || {};
 
   // `identidade` só vem preenchido quando o documento foi gerado por nós (fluxo
@@ -577,10 +583,18 @@ async function performSelfieVerification({
   livenessForm.append('vendor_data', vendorData);
   appendMetadata(livenessForm, nome);
 
-  const livenessResponse = await fetch(`${diditBase}/passive-liveness/`, {
-    method: 'POST', headers: diditHeaders(), body: livenessForm,
-  });
-  const liveness = await parseDiditResponse(livenessResponse);
+  // Só a primeira chamada devolve o lote se falhar: depois dela o rosto já foi
+  // cadastrado na Didit, e repetir no mesmo lote daria duplicidade.
+  let liveness;
+  try {
+    const livenessResponse = await fetch(`${diditBase}/passive-liveness/`, {
+      method: 'POST', headers: diditHeaders(), body: livenessForm,
+    });
+    liveness = await parseDiditResponse(livenessResponse);
+  } catch (error) {
+    if (cpfDigits) await releaseSelfieSlot(cpfDigits).catch(() => {});
+    throw error;
+  }
 
   if (liveness.liveness?.status !== 'Approved') {
     return finalize(400, liveness.liveness?.status, {
@@ -903,6 +917,17 @@ app.get('/api/sessao/:sessionId', requireBearerToken, requireApiKey, async (req,
       .find((item) => item.element_type === 'SINGLE_CHOICE' && item.answer)?.answer?.value || null;
     const resposta = answer ? (answer === QUESTIONARIO_RESPOSTA_SIM ? 'SIM' : 'NAO') : null;
     const aprovado = questionarioStatus === 'Approved' && resposta === 'SIM';
+    // Por que não liberou — tudo menos PENDENTE é final: a sessão não vai mais
+    // virar SIM, quem integra para o polling e abre outro POST /api/sessao.
+    // SEM_RESPOSTA acontece quando a pergunta está como opcional no Console da
+    // Didit: a pessoa avança sem marcar nada e a Didit aprova mesmo assim.
+    let motivo = null;
+    if (!aprovado) {
+      if (!questionarioStatus || ['Not Started', 'In Progress'].includes(questionarioStatus)) motivo = 'PENDENTE';
+      else if (resposta === 'NAO') motivo = 'RESPONDEU_NAO';
+      else if (questionarioStatus !== 'Approved') motivo = 'NAO_APROVADO_DIDIT';
+      else motivo = 'SEM_RESPOSTA';
+    }
 
     // O CPF vem do vendor_data que o próprio POST /api/sessao montou — é ele que
     // amarra a resposta ao CPF que o gate vai checar depois.
@@ -913,7 +938,7 @@ app.get('/api/sessao/:sessionId', requireBearerToken, requireApiKey, async (req,
       });
     }
 
-    res.json({ status: decision.status, questionarioStatus, resposta, aprovado, ipAnalysis });
+    res.json({ status: decision.status, questionarioStatus, resposta, aprovado, motivo, ipAnalysis });
   } catch (error) { next(error); }
 });
 

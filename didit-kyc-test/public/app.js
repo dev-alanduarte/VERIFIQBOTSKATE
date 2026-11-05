@@ -248,12 +248,16 @@ $("questionario-confirm-button").addEventListener("click", async (event) => {
     if (!stored?.sessionId) throw new Error('Nenhum questionário pendente. Clique em "Abrir questionário" antes.');
 
     const result = await request(`/api/sessao/${stored.sessionId}`);
-    if (!result.questionarioStatus || result.questionarioStatus === "Not Started" || result.questionarioStatus === "In Progress") {
+    if (result.motivo === "PENDENTE") {
       throw new Error(`Questionário ainda não respondido (status ${result.questionarioStatus || "pendente"}).`);
     }
     if (!result.aprovado) {
       clearStoredSession();
-      throw new Error(`Questionário com status ${result.questionarioStatus}, resposta ${result.resposta || "nenhuma"}.`);
+      const mensagens = {
+        SEM_RESPOSTA: "Nenhuma opção foi marcada.",
+        RESPONDEU_NAO: "A resposta foi NÃO.",
+      };
+      throw new Error(`${mensagens[result.motivo] || `Questionário com status ${result.questionarioStatus}.`} Clique em "Abrir questionário" pra responder de novo.`);
     }
 
     questionarioAprovado = true;

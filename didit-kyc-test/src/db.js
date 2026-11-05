@@ -213,10 +213,31 @@ export function claimSelfieSlot(cpfDigits) {
   return claimSlot(cpfDigits, 'selfie_used');
 }
 
+// Devolve o uso do lote quando a Didit recusou a chamada sem processar nada (sem
+// crédito, fora do ar, timeout) — senão o CPF ficava preso em *_JA_ENVIADO_NESTE_LOTE
+// e precisava de outra sessão paga só pra tentar de novo.
+async function releaseSlot(cpfDigits, column) {
+  await pool.query(`UPDATE didit_sessions SET ${column} = false WHERE cpf_digits = $1`, [cpfDigits]);
+}
+
+export function releaseDocumentSlot(cpfDigits) {
+  return releaseSlot(cpfDigits, 'document_used');
+}
+
+export function releaseSelfieSlot(cpfDigits) {
+  return releaseSlot(cpfDigits, 'selfie_used');
+}
+
+// Quem integra faz polling em GET /api/sessao/:id — só grava quando o status ou
+// a resposta dessa sessão mudam, em vez de uma linha igual por consulta.
 export async function recordQuestionnaireAttempt(cpfDigits, sessionId, status, answer, rawResponse, verified = false) {
   await pool.query(
     `INSERT INTO questionnaire_verifications (cpf_digits, session_id, status, answer, verified_at, raw_response)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
+     SELECT $1, $2, $3, $4, $5, $6
+     WHERE NOT EXISTS (
+       SELECT 1 FROM questionnaire_verifications
+       WHERE session_id = $2 AND status IS NOT DISTINCT FROM $3 AND answer IS NOT DISTINCT FROM $4
+     )`,
     [cpfDigits, sessionId, status, answer, verified ? new Date() : null, rawResponse ? JSON.stringify(rawResponse) : null],
   );
 }
