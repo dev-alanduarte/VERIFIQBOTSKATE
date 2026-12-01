@@ -1,11 +1,13 @@
-// Fonte local de cadastros. Planilha do modelo:
-//   cpf | nome | data_nascimento | email | senha | senha_email | proxy
-// CPF e data ficam como texto na planilha (o zero à esquerda não some).
-// As colunas email em diante podem vir vazias. Também aceita o .txt antigo
-// (CPF, nome e nascimento separados por TAB).
+// Fonte local de cadastros. A planilha chega por upload (POST /api/cadastros):
+// o nome original pode ser qualquer um. O servidor guarda uma cópia fixa em
+// data/base.<ext> e a consulta lê essa cópia.
 //
-// Caminho: env CADASTROS_FILE. Sem ela, usa data/modelo.xlsx, depois
-// data/cadastros.xlsx, depois data/cadastros.txt.
+// Colunas: cpf | nome | data_nascimento | email | senha | senha_email | proxy
+// CPF e data como texto (o zero à esquerda não some). email em diante podem
+// vir vazias. Também aceita .xls, .csv e o .txt antigo (TAB).
+//
+// Sem upload, cai em CADASTROS_FILE, data/modelo.xlsx, data/cadastros.xlsx
+// ou data/cadastros.txt.
 import fs from 'node:fs';
 import path from 'node:path';
 import XLSX from 'xlsx';
@@ -14,6 +16,15 @@ const DATA_DIR = path.join(process.cwd(), 'data');
 const DEFAULT_MODELO = path.join(DATA_DIR, 'modelo.xlsx');
 const DEFAULT_XLSX = path.join(DATA_DIR, 'cadastros.xlsx');
 const DEFAULT_TXT = path.join(DATA_DIR, 'cadastros.txt');
+const EXTENSOES = ['.xlsx', '.xls', '.csv', '.txt'];
+
+export class PlanilhaValidationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'PlanilhaValidationError';
+    this.status = 400;
+  }
+}
 
 const ALIASES = {
   cpf: ['cpf', 'documento', 'doc'],
@@ -21,7 +32,17 @@ const ALIASES = {
   nascimento: ['nascimento', 'nasc', 'data de nascimento', 'data nascimento', 'data_nascimento', 'dn'],
 };
 
+function arquivoEnviado(dir = DATA_DIR) {
+  for (const ext of EXTENSOES) {
+    const file = path.join(dir, `base${ext}`);
+    if (fs.existsSync(file)) return file;
+  }
+  return null;
+}
+
 function cadastrosFile() {
+  const enviado = arquivoEnviado();
+  if (enviado) return enviado;
   if (process.env.CADASTROS_FILE) return process.env.CADASTROS_FILE;
   if (fs.existsSync(DEFAULT_MODELO)) return DEFAULT_MODELO;
   if (fs.existsSync(DEFAULT_XLSX)) return DEFAULT_XLSX;
@@ -64,19 +85,70 @@ function columnMap(headerRow) {
   return { cpf: idx.cpf, nome: idx.nome, nascimento: idx.nascimento ?? 2 };
 }
 
-function readMatrix(file) {
-  const ext = path.extname(file).toLowerCase();
+function matrixFromBuffer(buffer, ext) {
   if (ext === '.txt') {
-    return fs.readFileSync(file, 'utf8')
+    return buffer.toString('utf8')
       .split(/\r?\n/)
       .filter((linha) => linha.trim())
       .map((linha) => linha.split('\t'));
   }
 
-  const workbook = XLSX.readFile(file, { cellDates: true });
+  const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   if (!sheet) return [];
   return XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false, defval: '' });
+}
+
+function readMatrix(file) {
+  return matrixFromBuffer(fs.readFileSync(file), path.extname(file).toLowerCase());
+}
+
+function contarPessoas(matrix) {
+  if (!matrix.length) return 0;
+  const mapped = columnMap(matrix[0]);
+  const rows = mapped ? matrix.slice(1) : matrix;
+  const col = mapped ? mapped.cpf : 0;
+  let total = 0;
+  for (const row of rows) {
+    const bruto = String(row?.[col] ?? '').replace(/\D/g, '');
+    if (!bruto) continue;
+    if (normalizeCpf(bruto) === '00000000000') continue;
+    total += 1;
+  }
+  return total;
+}
+
+// Grava o upload com nome interno fixo. O nome que o cliente mandou só volta
+// na resposta; a consulta não depende dele.
+export function salvarPlanilha(buffer, originalName, dir = DATA_DIR) {
+  const nome = path.basename(String(originalName || '').trim());
+  const ext = path.extname(nome).toLowerCase();
+  if (!EXTENSOES.includes(ext)) {
+    throw new PlanilhaValidationError('Envie uma planilha .xlsx, .xls, .csv ou .txt. O nome do arquivo pode ser qualquer um.');
+  }
+
+  let matrix;
+  try {
+    matrix = matrixFromBuffer(buffer, ext);
+  } catch {
+    throw new PlanilhaValidationError('Não consegui ler essa planilha.');
+  }
+
+  const linhas = contarPessoas(matrix);
+  if (linhas === 0) {
+    throw new PlanilhaValidationError('Planilha sem cadastros. A primeira linha precisa ter as colunas cpf, nome e data_nascimento.');
+  }
+
+  fs.mkdirSync(dir, { recursive: true });
+  for (const antiga of EXTENSOES) fs.rmSync(path.join(dir, `base${antiga}`), { force: true });
+  fs.writeFileSync(path.join(dir, `base${ext}`), buffer);
+  fs.writeFileSync(path.join(dir, 'base.json'), JSON.stringify({
+    arquivo: nome,
+    linhas,
+    atualizadoEm: new Date().toISOString(),
+  }));
+
+  return { arquivo: nome, linhas };
 }
 
 export function findCadastro(matrix, cpfDigits) {

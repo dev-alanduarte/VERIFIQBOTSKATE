@@ -26,10 +26,15 @@ services:
       DATABASE_URL: postgres://didit:didit@db:5432/didit_kyc
     ports:
       - "3000:3000"
+    volumes:
+      # Planilha enviada em POST /api/cadastros. Fica fora da imagem, então
+      # um rebuild não apaga a base.
+      - cadastros_data:/app/data
     depends_on:
       db:
         condition: service_healthy
 
 volumes:
   didit_pg_data:
+  cadastros_data:
  

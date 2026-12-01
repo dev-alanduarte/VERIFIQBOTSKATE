@@ -2,9 +2,10 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import multer from 'multer';
 
 import { initSchema, recordCpfConsulta, listApiTokens } from './src/db.js';
-import { lookupCpfLocal } from './src/services/cadastroLocal.js';
+import { lookupCpfLocal, salvarPlanilha, PlanilhaValidationError } from './src/services/cadastroLocal.js';
 import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
 import { gerarRosto, RostoValidationError, PASTA_ROSTOS } from './src/services/rostoGenerator.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
@@ -47,6 +48,13 @@ if (serveFrontend) {
 
 const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: Number(process.env.CPF_LOOKUP_RATE_MAX || 0) || 10_000 });
 
+// Upload da planilha de cadastros. O nome original é livre; o arquivo fica em
+// data/base.<ext> e passa a ser a base do /api/cpf e do /api/documento.
+const uploadPlanilha = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024 },
+});
+
 function parseCpfParam(req, res) {
   const cpfDigits = String(req.query.cpf || '').replace(/\D/g, '');
   if (cpfDigits.length !== 11) {
@@ -58,8 +66,32 @@ function parseCpfParam(req, res) {
 
 // ===================== Endpoints =====================
 
-// Consulta o CPF na base local (data/modelo.xlsx — ver src/services/cadastroLocal.js)
-// e devolve { cpf, nome, nascimento }. Fonte de dados própria, sem fornecedor externo.
+// Substitui a base de cadastros. Campo multipart "arquivo"; o nome pode ser
+// qualquer um (.xlsx, .xls, .csv ou .txt). Vale na hora, sem reiniciar.
+app.post('/api/cadastros', requireBearerToken, (req, res, next) => {
+  uploadPlanilha.single('arquivo')(req, res, (error) => {
+    if (error) {
+      error.status = 400;
+      if (error.code === 'LIMIT_FILE_SIZE') error.message = 'Planilha maior que 20 MB.';
+      return next(error);
+    }
+    next();
+  });
+}, (req, res, next) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Envie a planilha no campo "arquivo".' });
+    }
+    const info = salvarPlanilha(req.file.buffer, req.file.originalname);
+    res.json({ sucesso: true, ...info });
+  } catch (error) {
+    if (error instanceof PlanilhaValidationError) return next(error);
+    next(error);
+  }
+});
+
+// Consulta o CPF na planilha enviada em POST /api/cadastros
+// e devolve { cpf, nome, nascimento }.
 app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, next) => {
   try {
     const cpfDigits = parseCpfParam(req, res);
