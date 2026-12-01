@@ -7,7 +7,7 @@ import multer from 'multer';
 import { initSchema, recordCpfConsulta, listApiTokens } from './src/db.js';
 import { lookupCpfLocal, salvarPlanilha, PlanilhaValidationError } from './src/services/cadastroLocal.js';
 import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
-import { gerarRosto, RostoValidationError, PASTA_ROSTOS } from './src/services/rostoGenerator.js';
+import { gerarRosto, idadeDeNascimento, RostoValidationError, PASTA_ROSTOS } from './src/services/rostoGenerator.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
 import { ladoScaneadoPdf } from './src/services/documentoPdf.js';
 import { inferSexoPorNome } from './src/services/sexoPorNome.js';
@@ -62,6 +62,72 @@ function parseCpfParam(req, res) {
     return null;
   }
   return cpfDigits;
+}
+
+function normalizarNascimento(valor) {
+  const texto = String(valor ?? '').trim();
+  const iso = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+  return texto;
+}
+
+function escolherTipo(valor) {
+  const tipo = String(valor || '').toLowerCase();
+  if (tipo === 'rg' || tipo === 'cnh') return tipo;
+  return Math.random() < 0.5 ? 'cnh' : 'rg';
+}
+
+// Monta frente e verso a partir dos três dados e devolve os caminhos dos PDFs.
+async function emitirDocumento({ cpfDigits, nome, nascimento, tipo, comFoto }) {
+  const pessoa = {
+    dados: { NOME: nome, NASC: nascimento, CPF: cpfDigits },
+  };
+  if (tipo === 'cnh') {
+    pessoa.cnh = [{ NUMERO_CNH: String(Math.floor(10000000000 + Math.random() * 90000000000)) }];
+  }
+  const apiData = { data: { pessoa } };
+
+  let fotoBuffer = null;
+  if (comFoto) {
+    try {
+      const sexo = inferSexoPorNome(nome);
+      const rosto = await gerarRosto({ nascimento, sexo });
+      fotoBuffer = rosto.buffer;
+    } catch (error) {
+      console.error('Falha ao gerar foto 3x4; documento sai sem retrato:', error.message);
+    }
+  }
+
+  const { frenteBuffer, versoBuffer, documentType } =
+    await generateDocumentoImages(cpfDigits, apiData, fotoBuffer);
+
+  const [pdfFrente, pdfVerso] = await Promise.all([
+    ladoScaneadoPdf(frenteBuffer),
+    ladoScaneadoPdf(versoBuffer),
+  ]);
+
+  const base = `${slugNome(nome)}-${cpfDigits}`;
+  const pasta = path.join(DOCUMENTOS_DIR, base);
+  await fs.promises.mkdir(pasta, { recursive: true });
+  const arqFrente = `${base}-frente.pdf`;
+  const arqVerso = `${base}-verso.pdf`;
+  await Promise.all([
+    fs.promises.writeFile(path.join(pasta, arqFrente), pdfFrente),
+    fs.promises.writeFile(path.join(pasta, arqVerso), pdfVerso),
+  ]);
+
+  recordCpfConsulta(cpfDigits, 'documento', true, { documentType, comFoto: Boolean(fotoBuffer) })
+    .catch((error) => console.error('Falha ao registrar geração de documento:', error.message));
+
+  return {
+    sucesso: true,
+    tipo: documentType === 'rg' ? 'RG' : 'CNH',
+    cpf: cpfDigits,
+    nome,
+    comFoto: Boolean(fotoBuffer),
+    frente: `/documentos/${encodeURIComponent(base)}/${encodeURIComponent(arqFrente)}`,
+    verso: `/documentos/${encodeURIComponent(base)}/${encodeURIComponent(arqVerso)}`,
+  };
 }
 
 // ===================== Endpoints =====================
@@ -123,12 +189,39 @@ app.post('/api/gerar-rosto', requireBearerToken, async (req, res) => {
   }
 });
 
-// Gera o documento (RG por padrão — vira CNH só se a base tiver registro de CNH,
-// que a base local não tem) em PDF a partir do CPF. Os dados que a base local não
-// tem (filiação, RG, órgão, naturalidade, datas, registro civil) são sintetizados
-// pelo gerador; a foto 3x4 é gerada (OpenAI) e embutida no documento.
-//   ?foto=0  → pula a geração da foto (documento sai sem retrato) — útil pra teste
-//              offline ou quando a OpenAI está indisponível.
+// A outra app manda a linha da planilha e recebe frente e verso.
+//   { "cpf", "nome", "data_nascimento", "tipo"?: "rg"|"cnh", "foto"?: false }
+// Sem tipo, sorteia RG ou CNH. foto false (ou ?foto=0) pula o retrato.
+app.post('/api/documento', requireBearerToken, cpfLookupRateLimit, async (req, res, next) => {
+  try {
+    const body = req.body ?? {};
+    const cpfDigits = String(body.cpf || '').replace(/\D/g, '');
+    const nome = String(body.nome || '').trim();
+    const nascimento = normalizarNascimento(body.data_nascimento ?? body.nascimento);
+    if (cpfDigits.length !== 11) return res.status(400).json({ error: 'CPF inválido.' });
+    if (!nome) return res.status(400).json({ error: 'Nome obrigatório.' });
+    if (!nascimento) return res.status(400).json({ error: 'data_nascimento obrigatória. Use DD/MM/AAAA.' });
+    try {
+      idadeDeNascimento(nascimento);
+    } catch (error) {
+      if (error instanceof RostoValidationError) return res.status(400).json({ error: error.message });
+      throw error;
+    }
+
+    const comFoto = body.foto !== false && body.foto !== 0 && String(body.foto) !== '0' && req.query.foto !== '0';
+    const payload = await emitirDocumento({
+      cpfDigits,
+      nome,
+      nascimento,
+      tipo: escolherTipo(body.tipo ?? req.query.tipo),
+      comFoto,
+    });
+    res.json(payload);
+  } catch (error) { next(error); }
+});
+
+// Mesmo documento, lendo cpf/nome/nascimento da planilha já enviada.
+//   ?foto=0 pula o retrato. ?tipo=rg ou ?tipo=cnh força o modelo.
 app.get('/api/documento', requireBearerToken, cpfLookupRateLimit, async (req, res, next) => {
   try {
     const cpfDigits = parseCpfParam(req, res);
@@ -137,75 +230,14 @@ app.get('/api/documento', requireBearerToken, cpfLookupRateLimit, async (req, re
     const cadastro = lookupCpfLocal(cpfDigits);
     if (!cadastro.found) return res.status(404).json({ success: false, message: cadastro.message });
 
-    // Molda os dados locais no formato que o gerador espera (ver buildDocumentData
-    // em src/services/documentGenerator.js). Só NOME/NASC/CPF são reais; o resto o
-    // gerador preenche sozinho.
-    const pessoa = {
-      dados: {
-        NOME: cadastro.data.nome,
-        NASC: cadastro.data.nascimento,
-        CPF: cadastro.data.cpf,
-      },
-    };
-    // Sem ?tipo, SORTEIA entre RG e CNH a cada chamada. ?tipo=rg ou ?tipo=cnh força
-    // um dos dois. Pra CNH, injeta um registro sintético (número da CNH gerado;
-    // datas, categoria etc. o próprio gerador preenche).
-    const tipoParam = String(req.query.tipo || '').toLowerCase();
-    const tipo = tipoParam === 'rg' || tipoParam === 'cnh'
-      ? tipoParam
-      : (Math.random() < 0.5 ? 'cnh' : 'rg');
-    if (tipo === 'cnh') {
-      pessoa.cnh = [{ NUMERO_CNH: String(Math.floor(10000000000 + Math.random() * 90000000000)) }];
-    }
-    const apiData = { data: { pessoa } };
-
-    let fotoBuffer = null;
-    if (req.query.foto !== '0') {
-      try {
-        // A base não tem sexo; infere pelo primeiro nome pra a foto bater com o nome.
-        const sexo = inferSexoPorNome(cadastro.data.nome);
-        const rosto = await gerarRosto({ nascimento: cadastro.data.nascimento, sexo });
-        fotoBuffer = rosto.buffer;
-      } catch (error) {
-        console.error('Falha ao gerar foto 3x4; documento sai sem retrato:', error.message);
-      }
-    }
-
-    const { frenteBuffer, versoBuffer, documentType } =
-      await generateDocumentoImages(cpfDigits, apiData, fotoBuffer);
-
-    // Dois PDFs separados (frente e verso), cada um numa folha A4 com cara de
-    // escaneado (margem, sombra, leve inclinação, grão) e leve (JPEG embutido).
-    const [pdfFrente, pdfVerso] = await Promise.all([
-      ladoScaneadoPdf(frenteBuffer),
-      ladoScaneadoPdf(versoBuffer),
-    ]);
-
-    // Salva numa pasta por pessoa (documentos/<nome>-<cpf>/), com os dois arquivos
-    // nomeados por nome+cpf. Rechamar o mesmo CPF sobrescreve.
-    const base = `${slugNome(cadastro.data.nome)}-${cpfDigits}`;
-    const pasta = path.join(DOCUMENTOS_DIR, base);
-    await fs.promises.mkdir(pasta, { recursive: true });
-    const arqFrente = `${base}-frente.pdf`;
-    const arqVerso = `${base}-verso.pdf`;
-    await Promise.all([
-      fs.promises.writeFile(path.join(pasta, arqFrente), pdfFrente),
-      fs.promises.writeFile(path.join(pasta, arqVerso), pdfVerso),
-    ]);
-
-    recordCpfConsulta(cpfDigits, 'documento', true, { documentType, comFoto: Boolean(fotoBuffer) })
-      .catch((error) => console.error('Falha ao registrar geração de documento:', error.message));
-
-    res.json({
-      sucesso: true,
-      tipo: documentType === 'rg' ? 'RG' : 'CNH',
-      cpf: cpfDigits,
+    const payload = await emitirDocumento({
+      cpfDigits,
       nome: cadastro.data.nome,
-      comFoto: Boolean(fotoBuffer),
-      frente: `/documentos/${encodeURIComponent(base)}/${encodeURIComponent(arqFrente)}`,
-      verso: `/documentos/${encodeURIComponent(base)}/${encodeURIComponent(arqVerso)}`,
-      pasta,
+      nascimento: cadastro.data.nascimento,
+      tipo: escolherTipo(req.query.tipo),
+      comFoto: req.query.foto !== '0',
     });
+    res.json(payload);
   } catch (error) { next(error); }
 });
 
