@@ -58,7 +58,7 @@ function parseCpfParam(req, res) {
 
 // ===================== Endpoints =====================
 
-// Consulta o CPF na base local (data/cadastros.txt — ver src/services/cadastroLocal.js)
+// Consulta o CPF na base local (data/modelo.xlsx — ver src/services/cadastroLocal.js)
 // e devolve { cpf, nome, nascimento }. Fonte de dados própria, sem fornecedor externo.
 app.get('/api/cpf', requireBearerToken, cpfLookupRateLimit, async (req, res, next) => {
   try {
