@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>KYC automático Didit</title>
+  <title>Consulta + foto 3x4</title>
   <link rel="stylesheet" href="fonts.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main>
-    <h1>Verificação automática</h1>
-    <p class="intro">CPF → responde o questionário → gera a foto 3x4 → gera o documento → envia documento e selfie para a Didit.</p>
+    <h1>Consulta local + foto 3x4</h1>
+    <p class="intro">CPF consultado na base local (data/cadastros.txt) → gera a foto 3x4.</p>
 
     <section id="cpf-step">
       <div class="title"><span>1</span><h2>CPF</h2></div>
@@ -21,39 +21,15 @@
       <pre id="cpf-result"></pre>
     </section>
 
-    <section id="questionario-step" class="locked">
-      <div class="title"><span>2</span><h2>Questionário</h2></div>
-      <form id="questionario-form">
-        <button id="questionario-start-button">Abrir questionário (nova aba)</button>
+    <section id="rosto-step" class="locked">
+      <div class="title"><span>2</span><h2>Foto 3x4</h2></div>
+      <form id="rosto-form">
+        <button>Gerar foto 3x4</button>
       </form>
-      <button id="questionario-confirm-button" style="display:none">Já respondi — confirmar</button>
       <div id="rosto-wrap" style="display:none">
         <img id="rosto-preview" alt="Foto 3x4" width="177" height="236">
       </div>
-      <pre id="questionario-result"></pre>
-    </section>
-
-    <section id="document-step" class="locked">
-      <div class="title"><span>3</span><h2>Documento</h2></div>
-      <form id="document-form">
-        <button>Gerar documento</button>
-      </form>
-      <div id="preview-wrap" style="display:none">
-        <p>Documento gerado:</p>
-        <div style="display:flex;gap:12px;flex-wrap:wrap">
-          <img id="preview-frente" alt="Frente do documento" style="max-width:260px;border-radius:8px;box-shadow:0 3px 14px #18315322">
-          <img id="preview-verso" alt="Verso do documento" style="max-width:260px;border-radius:8px;box-shadow:0 3px 14px #18315322">
-        </div>
-      </div>
-      <pre id="generate-result"></pre>
-    </section>
-
-    <section id="send-step" class="locked">
-      <div class="title"><span>4</span><h2>Enviar</h2></div>
-      <button id="send-button">Enviar documento</button>
-      <pre id="document-result"></pre>
-      <pre id="selfie-result"></pre>
-      <pre id="final-result"></pre>
+      <pre id="rosto-result"></pre>
     </section>
   </main>
   <script type="module" src="app.js"></script>

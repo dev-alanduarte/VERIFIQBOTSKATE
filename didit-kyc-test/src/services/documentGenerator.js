@@ -845,7 +845,7 @@ export function buildRgDocumentData(cpfInput, apiData, { molde } = {}) {
     documentType: 'rg',
     moldeArquivo: resolveRgMoldeArquivo(molde || uf),
     formData: {
-      nome,
+      nome: nome.toUpperCase(),
       filiacao: resolveNomeMae(d, nome),
       dataNascimento: d.NASC && d.NASC !== 'SEM RESULTADO' ? d.NASC : '01/01/1990',
       naturalidade: endereco ? endereco.CIDADE : 'BRASÍLIA',
@@ -908,14 +908,14 @@ export function buildDocumentData(cpfInput, apiData) {
   );
   const { categoria, catHab, letters } = parseCategorias(cnh);
   const espelho = generateRandomEspelho();
-  const mae = firstValue(d, ['NOME_MAE', 'NOME_DA_MAE', 'MAE'], 'NOME DA MÃE NÃO ENCONTRADO');
+  const mae = resolveNomeMae(d, nome);
   const localCnh = endereco ? `${String(endereco.CIDADE).toUpperCase()}, ${ufCnh}` : 'BRASÍLIA, DF';
 
   return {
     documentType: 'cnh',
     moldeArquivo: resolveMoldeArquivo(ufCnh),
     formData: {
-      nome,
+      nome: nome.toUpperCase(),
       docIdentidade: `${rg} ${emissor}`,
       cpf: formatCpf(d.CPF || cpfInput),
       dataNascimento: naturalidade ? `${nasc} ${naturalidade}` : nasc,
