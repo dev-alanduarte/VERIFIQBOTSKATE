@@ -8,13 +8,27 @@ import { lookupCpfLocal } from './src/services/cadastroLocal.js';
 import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
 import { gerarRosto, RostoValidationError, PASTA_ROSTOS } from './src/services/rostoGenerator.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
-import { imagensParaPdf, documentoScaneadoPdf } from './src/services/documentoPdf.js';
+import { ladoScaneadoPdf } from './src/services/documentoPdf.js';
 import { inferSexoPorNome } from './src/services/sexoPorNome.js';
 
 const app = express();
 const port = Number(process.env.PORT || 3000);
 
 app.use(express.json());
+
+// Pasta onde os PDFs gerados são salvos (dois por documento: frente e verso) e
+// servidos. Configurável via DOCUMENTOS_DIR; padrão: ./documentos.
+const DOCUMENTOS_DIR = process.env.DOCUMENTOS_DIR || path.join(process.cwd(), 'documentos');
+app.use('/documentos', express.static(DOCUMENTOS_DIR));
+
+function slugNome(valor) {
+  return String(valor || '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '') || 'sem-nome';
+}
 
 // Página de demo (public/) — desligada por padrão. Em produção só os /api/* importam.
 const serveFrontend = process.env.SERVE_FRONTEND === 'true';
@@ -101,10 +115,14 @@ app.get('/api/documento', requireBearerToken, cpfLookupRateLimit, async (req, re
         CPF: cadastro.data.cpf,
       },
     };
-    // A base local nunca tem CNH, então o padrão é RG. ?tipo=cnh injeta um registro
-    // de CNH sintético pra o gerador produzir o modelo CNH (número da CNH gerado;
-    // datas, categoria etc. o próprio gerador sorteia).
-    if (String(req.query.tipo || '').toLowerCase() === 'cnh') {
+    // Sem ?tipo, SORTEIA entre RG e CNH a cada chamada. ?tipo=rg ou ?tipo=cnh força
+    // um dos dois. Pra CNH, injeta um registro sintético (número da CNH gerado;
+    // datas, categoria etc. o próprio gerador preenche).
+    const tipoParam = String(req.query.tipo || '').toLowerCase();
+    const tipo = tipoParam === 'rg' || tipoParam === 'cnh'
+      ? tipoParam
+      : (Math.random() < 0.5 ? 'cnh' : 'rg');
+    if (tipo === 'cnh') {
       pessoa.cnh = [{ NUMERO_CNH: String(Math.floor(10000000000 + Math.random() * 90000000000)) }];
     }
     const apiData = { data: { pessoa } };
@@ -124,20 +142,38 @@ app.get('/api/documento', requireBearerToken, cpfLookupRateLimit, async (req, re
     const { frenteBuffer, versoBuffer, documentType } =
       await generateDocumentoImages(cpfDigits, apiData, fotoBuffer);
 
-    // Padrão: documento numa folha A4 com cara de escaneado (margem, sombra, leve
-    // inclinação, grão). ?scan=0 devolve o sangrado (uma imagem por página);
-    // ?pagina=sep põe frente e verso em folhas A4 separadas.
-    const pdf = req.query.scan === '0'
-      ? await imagensParaPdf([frenteBuffer, versoBuffer])
-      : await documentoScaneadoPdf([frenteBuffer, versoBuffer], { umPorPagina: req.query.pagina === 'sep' });
+    // Dois PDFs separados (frente e verso), cada um numa folha A4 com cara de
+    // escaneado (margem, sombra, leve inclinação, grão) e leve (JPEG embutido).
+    const [pdfFrente, pdfVerso] = await Promise.all([
+      ladoScaneadoPdf(frenteBuffer),
+      ladoScaneadoPdf(versoBuffer),
+    ]);
+
+    // Salva numa pasta por pessoa (documentos/<nome>-<cpf>/), com os dois arquivos
+    // nomeados por nome+cpf. Rechamar o mesmo CPF sobrescreve.
+    const base = `${slugNome(cadastro.data.nome)}-${cpfDigits}`;
+    const pasta = path.join(DOCUMENTOS_DIR, base);
+    await fs.promises.mkdir(pasta, { recursive: true });
+    const arqFrente = `${base}-frente.pdf`;
+    const arqVerso = `${base}-verso.pdf`;
+    await Promise.all([
+      fs.promises.writeFile(path.join(pasta, arqFrente), pdfFrente),
+      fs.promises.writeFile(path.join(pasta, arqVerso), pdfVerso),
+    ]);
 
     recordCpfConsulta(cpfDigits, 'documento', true, { documentType, comFoto: Boolean(fotoBuffer) })
       .catch((error) => console.error('Falha ao registrar geração de documento:', error.message));
 
-    res
-      .type('application/pdf')
-      .set('Content-Disposition', `inline; filename="documento-${cpfDigits}.pdf"`)
-      .send(pdf);
+    res.json({
+      sucesso: true,
+      tipo: documentType === 'rg' ? 'RG' : 'CNH',
+      cpf: cpfDigits,
+      nome: cadastro.data.nome,
+      comFoto: Boolean(fotoBuffer),
+      frente: `/documentos/${encodeURIComponent(base)}/${encodeURIComponent(arqFrente)}`,
+      verso: `/documentos/${encodeURIComponent(base)}/${encodeURIComponent(arqVerso)}`,
+      pasta,
+    });
   } catch (error) { next(error); }
 });
 

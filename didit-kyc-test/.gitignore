@@ -2,6 +2,7 @@ node_modules/
 .env
 data/
 rostos/
+documentos/
 .claude/settings.local.json
 
 *.md
