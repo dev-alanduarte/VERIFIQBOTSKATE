@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import sharp from 'sharp';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -16,6 +17,63 @@ export class RostoValidationError extends Error {
 
 const apiKey = process.env.OPENAI_API_KEY || process.env.API_KEY_OPENAI;
 const openai = apiKey ? new OpenAI({ apiKey }) : null;
+
+// Reaproveitar rostos já gerados (pool em disco) em vez de chamar a OpenAI a cada
+// documento. USAR_GERADOS=true (padrão) sorteia um rosto pronto de ./rostos —
+// geração vira milissegundos, sem rate limit (250 IPM) nem custo. =false gera
+// um rosto novo na OpenAI como antes.
+export const USAR_GERADOS =
+  String(process.env.USAR_GERADOS ?? 'true').trim().toLowerCase() !== 'false';
+
+// Índice do pool em memória (a pasta tem dezenas de milhares de arquivos; não dá
+// pra fazer readdir a cada request). Recarrega sob demanda a cada POOL_TTL_MS.
+const POOL_TTL_MS = Number(process.env.POOL_TTL_MS || 60_000);
+let _pool = null;
+let _poolEm = 0;
+
+export function invalidarPoolCache() {
+  _pool = null;
+}
+
+// Rostos novos são salvos com prefixo "m-"/"f-"/"x-" pra dar pra filtrar por sexo.
+// Os ~19 mil antigos têm nome UUID puro (sem rótulo) — entram como "semRotulo" e
+// servem de fallback. UUID nunca começa com "m-"/"f-"/"x-" (dash só na 9ª posição),
+// então não há colisão de prefixo.
+function carregarPool() {
+  const agora = Date.now();
+  if (_pool && agora - _poolEm < POOL_TTL_MS) return _pool;
+  let arquivos = [];
+  try {
+    arquivos = fsSync.readdirSync(PASTA_ROSTOS).filter((f) => f.toLowerCase().endsWith('.jpg'));
+  } catch {
+    arquivos = [];
+  }
+  const pool = { homem: [], mulher: [], semRotulo: [], todos: arquivos };
+  for (const f of arquivos) {
+    if (f.startsWith('m-')) pool.homem.push(f);
+    else if (f.startsWith('f-')) pool.mulher.push(f);
+    else pool.semRotulo.push(f); // "x-" e UUIDs antigos
+  }
+  _pool = pool;
+  _poolEm = agora;
+  return pool;
+}
+
+// Sorteia um rosto do pool combinando com o sexo quando houver rótulo; senão,
+// qualquer um. Devolve null se o pool estiver vazio (aí o chamador gera na OpenAI).
+async function escolherDoPool(sexoNorm) {
+  const pool = carregarPool();
+  if (pool.todos.length === 0) return null;
+
+  let candidatos;
+  if (sexoNorm === 'homem') candidatos = pool.homem.length ? pool.homem : pool.todos;
+  else if (sexoNorm === 'mulher') candidatos = pool.mulher.length ? pool.mulher : pool.todos;
+  else candidatos = pool.todos;
+
+  const arquivo = candidatos[crypto.randomInt(candidatos.length)];
+  const buffer = await fs.readFile(path.join(PASTA_ROSTOS, arquivo));
+  return { arquivo, buffer, caracteristicas: null, url: `/rostos/${arquivo}`, doPool: true };
+}
 
 const generos = ['homem', 'mulher'];
 const cabelos = [
@@ -183,8 +241,34 @@ export async function gerarRosto(dados = {}) {
     .toBuffer();
 
   await fs.mkdir(PASTA_ROSTOS, { recursive: true });
-  const arquivo = `${crypto.randomUUID()}.jpg`;
+  const prefixo = caracteristicas.genero === 'homem' ? 'm' : caracteristicas.genero === 'mulher' ? 'f' : 'x';
+  const arquivo = `${prefixo}-${crypto.randomUUID()}.jpg`;
   await fs.writeFile(path.join(PASTA_ROSTOS, arquivo), jpegBuffer);
+  invalidarPoolCache();
 
   return { arquivo, buffer: jpegBuffer, caracteristicas, url: `/rostos/${arquivo}` };
+}
+
+// Ponto de entrada usado pela geração de documento: respeita USAR_GERADOS.
+//   true  -> sorteia um rosto pronto do pool (sem OpenAI). Pool vazio cai pra geração.
+//   false -> gera um rosto novo na OpenAI (comportamento antigo).
+export async function obterRosto(dados = {}) {
+  if (USAR_GERADOS) {
+    let sexoNorm;
+    try {
+      sexoNorm = normalizarSexo(dados.sexo ?? dados.genero);
+    } catch {
+      sexoNorm = undefined;
+    }
+    const escolhido = await escolherDoPool(sexoNorm);
+    if (escolhido) return escolhido;
+    if (!openai) {
+      throw new Error(
+        'USAR_GERADOS=true, mas o pool de rostos está vazio e não há OPENAI_API_KEY para gerar. '
+        + 'Gere alguns rostos (USAR_GERADOS=false) ou monte o volume de ./rostos.',
+      );
+    }
+    // Pool vazio e OpenAI disponível: gera pra não travar o documento.
+  }
+  return gerarRosto(dados);
 }

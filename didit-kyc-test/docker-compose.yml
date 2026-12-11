@@ -30,6 +30,10 @@ services:
       # Planilha enviada em POST /api/cadastros. Fica fora da imagem, então
       # um rebuild não apaga a base.
       - cadastros_data:/app/data
+      # Pool de rostos reaproveitados (USAR_GERADOS) e PDFs gerados. Precisam de
+      # volume: sem isso, um rebuild/recreate apaga os ~19 mil rostos já gerados.
+      - rostos_data:/app/rostos
+      - documentos_data:/app/documentos
     depends_on:
       db:
         condition: service_healthy
@@ -37,4 +41,6 @@ services:
 volumes:
   didit_pg_data:
   cadastros_data:
+  rostos_data:
+  documentos_data:
  

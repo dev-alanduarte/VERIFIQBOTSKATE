@@ -7,7 +7,7 @@ import multer from 'multer';
 import { initSchema, recordCpfConsulta, listApiTokens } from './src/db.js';
 import { lookupCpfLocal, salvarPlanilha, PlanilhaValidationError } from './src/services/cadastroLocal.js';
 import { requireBearerToken, rateLimit } from './src/middleware/auth.js';
-import { gerarRosto, idadeDeNascimento, RostoValidationError, PASTA_ROSTOS } from './src/services/rostoGenerator.js';
+import { gerarRosto, obterRosto, idadeDeNascimento, RostoValidationError, PASTA_ROSTOS } from './src/services/rostoGenerator.js';
 import { generateDocumentoImages } from './src/services/documentGenerator.js';
 import { ladoScaneadoPdf } from './src/services/documentoPdf.js';
 import { inferSexoPorNome } from './src/services/sexoPorNome.js';
@@ -47,6 +47,32 @@ if (serveFrontend) {
 }
 
 const cpfLookupRateLimit = rateLimit({ windowMs: 60_000, max: Number(process.env.CPF_LOOKUP_RATE_MAX || 0) || 10_000 });
+
+// Limite de geração simultânea de documentos. O canvas A4 é pesado e Node é
+// single-thread: sem limite, 1000 requests disputam 1 core e tudo serializa
+// lento. Com o limite, N geram por vez e o resto espera na fila (em memória),
+// sem travar o event loop nem brigar por CPU. Ajuste via DOC_CONCURRENCY.
+function criarLimite(max) {
+  let ativos = 0;
+  const fila = [];
+  const proximo = () => {
+    if (ativos >= max || fila.length === 0) return;
+    ativos += 1;
+    const { fn, resolve, reject } = fila.shift();
+    Promise.resolve()
+      .then(fn)
+      .then(resolve, reject)
+      .finally(() => {
+        ativos -= 1;
+        proximo();
+      });
+  };
+  return (fn) => new Promise((resolve, reject) => {
+    fila.push({ fn, resolve, reject });
+    proximo();
+  });
+}
+const limiteDoc = criarLimite(Number(process.env.DOC_CONCURRENCY) || 4);
 
 // Upload da planilha de cadastros. O nome original é livre; o arquivo fica em
 // data/base.<ext> e passa a ser a base do /api/cpf e do /api/documento.
@@ -91,7 +117,7 @@ async function emitirDocumento({ cpfDigits, nome, nascimento, tipo, comFoto }) {
   if (comFoto) {
     try {
       const sexo = inferSexoPorNome(nome);
-      const rosto = await gerarRosto({ nascimento, sexo });
+      const rosto = await obterRosto({ nascimento, sexo });
       fotoBuffer = rosto.buffer;
     } catch (error) {
       console.error('Falha ao gerar foto 3x4; documento sai sem retrato:', error.message);
@@ -209,13 +235,13 @@ app.post('/api/documento', requireBearerToken, cpfLookupRateLimit, async (req, r
     }
 
     const comFoto = body.foto !== false && body.foto !== 0 && String(body.foto) !== '0' && req.query.foto !== '0';
-    const payload = await emitirDocumento({
+    const payload = await limiteDoc(() => emitirDocumento({
       cpfDigits,
       nome,
       nascimento,
       tipo: escolherTipo(body.tipo ?? req.query.tipo),
       comFoto,
-    });
+    }));
     res.json(payload);
   } catch (error) { next(error); }
 });
@@ -230,13 +256,13 @@ app.get('/api/documento', requireBearerToken, cpfLookupRateLimit, async (req, re
     const cadastro = lookupCpfLocal(cpfDigits);
     if (!cadastro.found) return res.status(404).json({ success: false, message: cadastro.message });
 
-    const payload = await emitirDocumento({
+    const payload = await limiteDoc(() => emitirDocumento({
       cpfDigits,
       nome: cadastro.data.nome,
       nascimento: cadastro.data.nascimento,
       tipo: escolherTipo(req.query.tipo),
       comFoto: req.query.foto !== '0',
-    });
+    }));
     res.json(payload);
   } catch (error) { next(error); }
 });
